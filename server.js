@@ -5157,9 +5157,14 @@ const server = http.createServer(async (req, res) => {
       const brandArgs = bo.all ? [] : [bo.brandId || (Number(user.brand_id) || 1)];
       // 滞销口径（2026-11-18 用户按真实接口字段确认）：7/14/30 天销量全 0 + 供应商名 1688- 前缀
       // + 最近补货距今 ≥ 2 个月。牵牛花接口实测只有 sale7Num/sale14Num/sale30Num，无单日销量。
+      // 补货时间筛选（2026-11-23）：replenish=has 只看有补货时间、=none 只看从未补货，空=全部（口径不变）。
+      const replenish = (url.searchParams.get('replenish') || '').trim();
+      const replenishWhere = replenish === 'has' ? ' AND last_replenish_at IS NOT NULL'
+        : (replenish === 'none' ? ' AND last_replenish_at IS NULL' : '');
       const wsql = " WHERE supplier_flag REGEXP '^1688[-—]'"
         + ' AND sales_30d = 0 AND sales_7d = 0 AND sales_14d = 0'
         + ' AND (last_replenish_at IS NULL OR last_replenish_at <= DATE_SUB(NOW(), INTERVAL 2 MONTH))'
+        + replenishWhere
         + brandWhere;
       const valueExpr = '((available_stock + transit_stock) * purchase_price)';
       const totalR = await db.query(`SELECT COUNT(*) AS n FROM brand_product${wsql}`, brandArgs);
