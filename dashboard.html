@@ -1244,6 +1244,11 @@
               <el-option v-for="s in product.brandStats" :key="'sm-'+s.brand_id"
                          :label="(s.brand_name || ('品牌#' + s.brand_id)) + '（' + s.n + '）'" :value="String(s.brand_id)"></el-option>
             </el-select>
+            <el-select v-model="slow.replenish" size="small" style="width:140px" @change="loadSlowMovers">
+              <el-option label="补货时间：全部" value=""></el-option>
+              <el-option label="仅看有补货时间" value="has"></el-option>
+              <el-option label="仅看无补货时间" value="none"></el-option>
+            </el-select>
             <span class="loginid">数据由「商品同步」从牵牛花拉取；销量取 7/14/30 天、供应商取 replenish.senderName（须以 1688- 开头）</span>
           </div>
           <el-table :data="slow.rows" size="small" border style="width:100%" v-loading="slow.loading"
@@ -5931,7 +5936,7 @@ const vm = new Vue({
         syncDlg: { visible: false, brandIds: [], brandsQnh: [], saving: false },
       },
       // 滞销品列表（独立菜单权限 slowmove）
-      slow: { loading: false, rows: [], total: 0, filteredValue: 0, hint: '', brand: '' },
+      slow: { loading: false, rows: [], total: 0, filteredValue: 0, hint: '', brand: '', replenish: '' },
       // 补货界面（导入完成后进入）+ 关联的齐货通弹窗
       // 补货默认 20 条/页（页码可翻）；页大小最多 100 条
       // 上限 100 是硬约束：el-table（Element UI 2.x）无虚拟滚动，一次渲染上千行会把主线程卡死十几秒
@@ -10948,6 +10953,7 @@ const vm = new Vue({
       try {
         const q = new URLSearchParams();
         if (this.isAdmin && this.slow.brand) q.set('brand', this.slow.brand);
+        if (this.slow.replenish) q.set('replenish', this.slow.replenish);
         const d = await this.api('/api/products/slow-moving' + (q.toString() ? '?' + q.toString() : ''));
         if (d && d.error) { this.$message.error(d.error); this.slow.rows = []; return; }
         this.slow.rows = d.rows || [];
