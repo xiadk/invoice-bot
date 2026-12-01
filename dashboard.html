@@ -2792,6 +2792,24 @@
           </el-table>
         </el-card>
 
+        <!-- 注册申请（登录页自助提交；客服据此联系客户，之后走上方「新增用户」建正式账号） -->
+        <el-card shadow="never" class="section-card" style="margin-top:14px">
+          <div slot="header">
+            <b>注册申请</b> <span class="loginid">（{{ signupApplies.length }} 条；客户从登录页提交，联系后再建账号）</span>
+            <el-button size="mini" style="margin-left:10px" @click="loadSignupApplies">刷新</el-button>
+          </div>
+          <el-table :data="signupApplies" size="small" border style="width:100%" empty-text="暂无注册申请">
+            <el-table-column prop="id" label="ID" width="60"></el-table-column>
+            <el-table-column label="公司名称" min-width="180"><template slot-scope="p"><b>{{ p.row.companyName }}</b></template></el-table-column>
+            <el-table-column label="税号" min-width="180"><template slot-scope="p"><span class="loginid">{{ p.row.taxNo }}</span></template></el-table-column>
+            <el-table-column label="手机号" width="140"><template slot-scope="p">{{ p.row.phone }}</template></el-table-column>
+            <el-table-column label="状态" width="100"><template slot-scope="p">
+              <el-tag size="mini" :type="p.row.status === 'contacted' ? 'success' : 'warning'">{{ p.row.status === 'contacted' ? '已联系' : '待联系' }}</el-tag>
+            </template></el-table-column>
+            <el-table-column label="提交时间" width="160"><template slot-scope="p"><span class="loginid">{{ fmtMinute(p.row.createdAt) || '—' }}</span></template></el-table-column>
+          </el-table>
+        </el-card>
+
         <!-- 新增用户：内容收进弹框（原先是页面底部一整块常驻表单） -->
         <el-dialog title="新增用户" :visible.sync="newUserDlg" width="640px" top="10vh" append-to-body>
           <el-form label-position="top" size="small">
@@ -6057,6 +6075,7 @@ const vm = new Vue({
         + '税号：{taxNo}，邮箱：{email}，非常感谢，已经在平台申请！！！',
       previewText: '', saveOk: false,
       users: [], newUser: { username: '', company: '', password: '', role: 'user', taxNo: '', email: '', note: '', brandId: 1, expiryMode: '1m', expiresAt: '' },
+      signupApplies: [], // 注册申请（登录页自助提交，超管只读）
       // 品牌方（商品数据按品牌方共享）：列表 + 管理弹框
       brands: [],
       brandDlg: { visible: false, loading: false, saving: false, newName: '', newNote: '', rows: [] },
@@ -10442,7 +10461,16 @@ const vm = new Vue({
         this.users = d.users || [];
         // 用户列表带品牌方名称；同时刷新品牌字典供下拉使用
         if (!this.brands.length) this.loadBrands();
+        this.loadSignupApplies();
       } catch (e) { this.$message.error('加载失败: ' + e.message); }
+    },
+    // 注册申请列表（超管只读；客服据此处联系客户后再走「新增用户」建账号）
+    async loadSignupApplies() {
+      if (!this.isAdmin) return;
+      try {
+        const d = await this.api('/api/admin/signup-applies');
+        this.signupApplies = (d && d.applies) || [];
+      } catch (e) { /* 列表加载失败不打扰：刷新按钮可重试 */ }
     },
     // 开关某个账号的「退单列表」权限
     /** 打开「菜单权限」弹窗（超管给主体账号配；主体账号给员工配 —— scope 决定提交到哪个接口） */

@@ -719,6 +719,27 @@ async function migrate(conn, dbName) {
     );
   }
 
+  // ── 注册申请（登录页自助提交；客服联系后由超管在「用户管理」建正式账号）──
+  //    2026-12-01：申请制，注册不等于开账号；status 默认 pending，后台只读展示。
+  if (!(await tableExists('signup_apply'))) {
+    await q(
+      'CREATE TABLE `signup_apply` (' +
+      '  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,' +
+      '  `company_name` VARCHAR(200) NOT NULL COMMENT \'公司名称（开票抬头）\',' +
+      '  `tax_no` VARCHAR(32) NOT NULL COMMENT \'纳税人识别号（统一社会信用代码18位/旧税号15位）\',' +
+      '  `phone` VARCHAR(20) NOT NULL COMMENT \'联系手机号\',' +
+      '  `status` ENUM(\'pending\',\'contacted\') NOT NULL DEFAULT \'pending\' COMMENT \'状态：pending=待客服联系，contacted=已联系\',' +
+      '  `ip` VARCHAR(64) NOT NULL DEFAULT \'\' COMMENT \'来源 IP\',' +
+      '  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT \'提交时间\',' +
+      '  PRIMARY KEY (`id`),' +
+      '  KEY `idx_signup_phone` (`phone`),' +
+      '  KEY `idx_signup_created` (`created_at`),' +
+      '  KEY `idx_signup_status` (`status`)' +
+      ') ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci' +
+      '  COMMENT=\'注册申请（客户自助提交，客服联系后由超管建号）\''
+    );
+  }
+
   // ── 全局配置（看板与牵牛花同步工具共用）──
   if (!(await tableExists('app_config'))) {
     await q(

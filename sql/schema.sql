@@ -74,6 +74,25 @@ CREATE TABLE IF NOT EXISTS `app_user` (
   COMMENT='账号表（多用户登录；role=admin 为超级管理员）';
 
 -- ----------------------------------------------------------------------------
+-- 表 0.05: signup_apply —— 注册申请（登录页自助提交，客服联系后由超管建正式账号）
+--   2026-12-01：注册是申请制，不等于开账号；status 默认 pending，后台只读展示。
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS `signup_apply` (
+  `id`           BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '申请ID',
+  `company_name` VARCHAR(200)  NOT NULL                COMMENT '公司名称（开票抬头）',
+  `tax_no`       VARCHAR(32)   NOT NULL                COMMENT '纳税人识别号（统一社会信用代码18位/旧税号15位）',
+  `phone`        VARCHAR(20)   NOT NULL                COMMENT '联系手机号',
+  `status`       ENUM('pending','contacted') NOT NULL DEFAULT 'pending' COMMENT '状态：pending=待客服联系，contacted=已联系',
+  `ip`           VARCHAR(64)   NOT NULL DEFAULT ''     COMMENT '来源 IP',
+  `created_at`   DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '提交时间',
+  PRIMARY KEY (`id`),
+  KEY `idx_signup_phone` (`phone`),
+  KEY `idx_signup_created` (`created_at`),
+  KEY `idx_signup_status` (`status`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  COMMENT='注册申请（客户自助提交，客服联系后由超管建号）';
+
+-- ----------------------------------------------------------------------------
 -- 表 0.1: brand —— 品牌方字典
 --   一个代运营团队可能承运多个品牌方，每个品牌方有独立的牵牛花账号/门店仓。
 --   同品牌方下的用户共用一套「品牌商品」数据（见 brand_product）。

@@ -4,7 +4,8 @@
  * 启动: node server.js   →  浏览器打开 http://localhost:8787 （生产建议放在 HTTPS 反代后面）
  *
  * ── 账号与权限 ────────────────────────────────────────────────────────────
- *   登录页 /login（只能登录，不能注册）；账号由超级管理员在「系统管理」里创建。
+ *   登录页 /login：账号密码登录 + 注册入口（POST /api/auth/signup，申请制，落 signup_apply）。
+ *     注册只提交申请、不自动开账号；客服联系后由超级管理员在「系统管理 → 用户管理」创建正式账号。
  *   超级管理员 admin（首次建库自动创建，默认密码 admin，请立即修改）：
  *     · 新增用户（账号/密码/公司名称/纳税人识别号/收票邮箱）、重置密码、启用/禁用
  *     · 按用户名查看任意用户的「1688发票」数据（只读）
@@ -407,6 +408,18 @@ const sdc = require('./lib/sdc');
 const PORT = Number(process.env.PORT) || 8787;
 const ROOT = __dirname;
 const DATA = path.join(ROOT, 'data');
+
+// ── 注册申请：正则校验与提交冷却（2026-12-01）──
+//   统一社会信用代码 18 位：不含 I/O/S/V/Z；旧税号 15 位：字母数字。
+const RE_USCC = /^[0-9A-HJ-NPQRTUWXY]{2}\d{6}[0-9A-HJ-NPQRTUWXY]{10}$/;
+const RE_TAX15 = /^[0-9A-Za-z]{15}$/;
+const RE_SIGNUP_PHONE = /^1[3-9]\d{9}$/;
+function validTaxNo(s) {
+  const v = String(s || '').trim().toUpperCase();
+  return RE_USCC.test(v) || RE_TAX15.test(v);
+}
+function validSignupPhone(s) { return RE_SIGNUP_PHONE.test(String(s || '').trim()); }
+const _signupCooldown = new Map(); // phone -> 上次提交时间戳(ms)，同号 60 秒内不重复落库
 
 // ─────────────────────────────────────────────────────────────────────────
 // HTTP 工具
@@ -4053,6 +4066,38 @@ const server = http.createServer(async (req, res) => {
       );
       const fresh = (await db.query('SELECT * FROM app_user WHERE id = ?', [u.id]))[0];
       auth.setSessionCookie(res, auth.createSessionToken(fresh), req);
+      return sendJson(res, 200, { ok: true });
+    }
+
+    // ── 注册申请（公开；登录页提交；只落申请，不开账号）──
+    //    2026-12-01：提交后立即告知"等待客服联系"，由客服联系后超管在「用户管理」建正式账号。
+    //    三项正则：公司名称非空(≤100)、税号 18 位统一社会信用代码或 15 位旧税号、手机号 1[3-9]xxxxxxxxx。
+    if (method === 'POST' && p === '/api/auth/signup') {
+      const b = await readBody(req);
+      const companyName = String(b.company_name || '').trim();
+      const taxNo = String(b.tax_no || '').trim().toUpperCase();
+      const phone = String(b.phone || '').trim();
+      if (!companyName || companyName.length > 100) return sendJson(res, 400, { error: '请输入公司名称（不超过 100 字）' });
+      if (!validTaxNo(taxNo)) return sendJson(res, 400, { error: '税号格式不正确：需 18 位统一社会信用代码或 15 位旧税号' });
+      if (!validSignupPhone(phone)) return sendJson(res, 400, { error: '手机号格式不正确：需 11 位中国大陆手机号' });
+      const now = Date.now();
+      const last = _signupCooldown.get(phone) || 0;
+      if (now - last < 60 * 1000) return sendJson(res, 429, { error: '提交过于频繁，请 60 秒后再试' });
+      const ip = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim()
+        || (req.socket && req.socket.remoteAddress) || '';
+      try {
+        await db.exec(
+          'INSERT INTO signup_apply (company_name, tax_no, phone, ip) VALUES (?, ?, ?, ?)',
+          [companyName, taxNo, phone, ip.slice(0, 64)]
+        );
+      } catch (e) {
+        console.error('[注册申请] 落库失败', e.message);
+        return sendJson(res, 500, { error: '提交失败，请稍后重试' });
+      }
+      _signupCooldown.set(phone, now);
+      if (_signupCooldown.size > 5000) {
+        for (const [k, v] of _signupCooldown) if (now - v > 3600 * 1000) _signupCooldown.delete(k);
+      }
       return sendJson(res, 200, { ok: true });
     }
 
@@ -8716,6 +8761,18 @@ const server = http.createServer(async (req, res) => {
 
       if (method === 'GET' && p === '/api/admin/users') {
         return sendJson(res, 200, { users: await listUsers(), self: publicUser(user) });
+      }
+      // 注册申请列表（超管只读；客服据此联系客户，之后走 users/create 建正式账号）
+      if (method === 'GET' && p === '/api/admin/signup-applies') {
+        const rows = await db.query(
+          'SELECT id, company_name, tax_no, phone, status, ip, created_at FROM signup_apply ORDER BY id DESC LIMIT 200'
+        ).catch(() => []);
+        // 与前端 camelCase 惯例对齐（和 publicUser/listUsers 一致）
+        const applies = rows.map(r => ({
+          id: r.id, companyName: r.company_name, taxNo: r.tax_no, phone: r.phone,
+          status: r.status, ip: r.ip, createdAt: r.created_at,
+        }));
+        return sendJson(res, 200, { applies });
       }
       if (method === 'POST' && p === '/api/admin/users/create') {
         return sendJson(res, 200, await createUser(await readBody(req), user));
