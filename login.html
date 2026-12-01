@@ -26,6 +26,14 @@
   .subtitle { color: var(--sub); font-size: 12px; margin: 8px 0 18px; line-height: 1.7; }
   .foot { margin-top: 18px; padding-top: 14px; border-top: 1px dashed var(--border); font-size: 12px; color: var(--sub); line-height: 1.8; }
   .foot b { color: var(--text); }
+  .switch-reg { margin-top: 12px; text-align: center; font-size: 13px; color: var(--sub); }
+  .switch-reg a { color: var(--primary); cursor: pointer; text-decoration: none; }
+  .switch-reg a:hover { text-decoration: underline; }
+  .wechat-block { text-align: center; line-height: 1.9; }
+  .wechat-block img.qr { width: 176px; height: 176px; border: 1px solid var(--border); border-radius: 8px; display: block; margin: 6px auto 10px; }
+  .wechat-id { font-size: 15px; color: var(--text); font-weight: 600; }
+  .wechat-copy { margin-left: 6px; }
+  .wechat-tip { font-size: 12px; color: var(--sub); margin-top: 4px; }
   /* Element 品牌色覆盖 */
   .el-button--primary { background-color: #ff6a00; border-color: #ff6a00; }
   .el-button--primary:hover, .el-button--primary:focus { background-color: #ff8533; border-color: #ff8533; }
@@ -39,23 +47,63 @@
       <img class="logo" src="/assets/logo-icon.png" alt="">
       <h1>发票催收登录</h1>
     </div>
-    <div class="subtitle">登录账号就是公司全称（开票抬头），联系管理员进行创建。</div>
+    <template v-if="mode === 'login'">
+      <div class="subtitle">登录账号就是公司全称（开票抬头），联系管理员进行创建。</div>
 
-    <el-alert v-if="err" type="error" :title="err" :closable="false" show-icon style="margin-bottom:14px"></el-alert>
+      <el-alert v-if="err" type="error" :title="err" :closable="false" show-icon style="margin-bottom:14px"></el-alert>
 
-    <el-form @submit.native.prevent="submit" autocomplete="on">
-      <el-form-item label="公司全称（登录账号）">
-        <el-input id="username" name="username" v-model="username" autocomplete="username"
-                  placeholder="阿里巴巴贸易有限公司" @keyup.enter.native="submit"></el-input>
-      </el-form-item>
-      <el-form-item label="密码">
-        <el-input id="password" name="password" type="password" v-model="password" autocomplete="current-password"
-                  placeholder="请输入密码" show-password @keyup.enter.native="submit"></el-input>
-      </el-form-item>
-      <el-button type="primary" style="width:100%;margin-top:4px" :loading="loading" native-type="submit" @click="submit">登 录</el-button>
-    </el-form>
+      <el-form @submit.native.prevent="submit" autocomplete="on">
+        <el-form-item label="公司全称（登录账号）">
+          <el-input id="username" name="username" v-model="username" autocomplete="username"
+                    placeholder="阿里巴巴贸易有限公司" @keyup.enter.native="submit"></el-input>
+        </el-form-item>
+        <el-form-item label="密码">
+          <el-input id="password" name="password" type="password" v-model="password" autocomplete="current-password"
+                    placeholder="请输入密码" show-password @keyup.enter.native="submit"></el-input>
+        </el-form-item>
+        <el-button type="primary" style="width:100%;margin-top:4px" :loading="loading" native-type="submit" @click="submit">登 录</el-button>
+      </el-form>
+      <div class="switch-reg">还没有账号？<a @click="switchMode('register')">立即注册</a></div>
+    </template>
+
+    <template v-else>
+      <div class="subtitle">填写企业信息提交申请，客服看到后会联系你开通账号。</div>
+
+      <el-alert v-if="err" type="error" :title="err" :closable="false" show-icon style="margin-bottom:14px"></el-alert>
+
+      <el-form @submit.native.prevent="submitRegister" autocomplete="on">
+        <el-form-item label="公司名称">
+          <el-input v-model="reg.company_name" placeholder="请输入公司全称（开票抬头）" maxlength="100"
+                    @keyup.enter.native="submitRegister"></el-input>
+        </el-form-item>
+        <el-form-item label="税号">
+          <el-input v-model="reg.tax_no" placeholder="18 位统一社会信用代码 / 15 位旧税号" maxlength="18"
+                    @keyup.enter.native="submitRegister"></el-input>
+        </el-form-item>
+        <el-form-item label="手机号">
+          <el-input v-model="reg.phone" placeholder="用于客服联系你的 11 位手机号" maxlength="11"
+                    @keyup.enter.native="submitRegister"></el-input>
+        </el-form-item>
+        <el-button type="primary" style="width:100%;margin-top:4px" :loading="regLoading" native-type="submit" @click="submitRegister">提交注册申请</el-button>
+      </el-form>
+      <div class="switch-reg">已有账号？<a @click="switchMode('login')">返回登录</a></div>
+    </template>
 
   </el-card>
+
+  <!-- 注册成功：等待客服联系 + 客服微信二维码 + 一键复制微信号 -->
+  <el-dialog title="提交成功" :visible.sync="regSuccess" width="380px" :close-on-click-modal="false" center>
+    <div class="wechat-block">
+      <div style="font-size:15px;color:var(--text)">我们已收到你的申请，请耐心等待，客服会尽快联系你。</div>
+      <div class="wechat-tip">也可以直接扫码添加客服微信，主动联系我们：</div>
+      <img class="qr" src="/assets/wechat-service-qr.png" alt="客服微信二维码">
+      <div class="wechat-id">微信号：{{ wechatId }}</div>
+      <el-button class="wechat-copy" size="small" type="primary" plain @click="copyWechat">一键复制微信号</el-button>
+    </div>
+    <span slot="footer">
+      <el-button type="primary" @click="regSuccess = false">我知道了</el-button>
+    </span>
+  </el-dialog>
 </div>
 
 <script src="/vendor/vue.min.js"></script>
@@ -65,8 +113,55 @@ Vue.use(ELEMENT);
 Vue.config.productionTip = false;
 new Vue({
   el: '#app',
-  data: { username: '', password: '', err: '', loading: false },
+  data: {
+    mode: 'login', username: '', password: '', err: '', loading: false,
+    reg: { company_name: '', tax_no: '', phone: '' }, regLoading: false, regSuccess: false,
+    wechatId: 'dp2560034',
+  },
   methods: {
+    switchMode(mode) { this.mode = mode; this.err = ''; },
+    // 一键复制微信号：优先 clipboard API，失败回退 execCommand（兼容非 HTTPS 本地环境）
+    async copyWechat() {
+      const text = this.wechatId;
+      let ok = false;
+      try {
+        if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(text); ok = true; }
+      } catch (e) {}
+      if (!ok) {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed'; ta.style.opacity = '0';
+        document.body.appendChild(ta); ta.select();
+        try { ok = document.execCommand('copy'); } catch (e) {}
+        document.body.removeChild(ta);
+      }
+      this.$message[ok ? 'success' : 'error'](ok ? '微信号已复制：' + text : '复制失败，请手动复制：' + text);
+    },
+    // 注册申请：前端先做与后端一致的正则校验，减少无效请求
+    async submitRegister() {
+      this.err = '';
+      const company = this.reg.company_name.trim();
+      const taxNo = this.reg.tax_no.trim().toUpperCase();
+      const phone = this.reg.phone.trim();
+      if (!company || company.length > 100) { this.err = '请输入公司名称（不超过 100 字）'; return; }
+      if (!/^[0-9A-HJ-NPQRTUWXY]{2}\d{6}[0-9A-HJ-NPQRTUWXY]{10}$/.test(taxNo)
+          && !/^[0-9A-Za-z]{15}$/.test(taxNo)) {
+        this.err = '税号格式不正确：需 18 位统一社会信用代码或 15 位旧税号'; return;
+      }
+      if (!/^1[3-9]\d{9}$/.test(phone)) { this.err = '请输入正确的 11 位手机号'; return; }
+      this.regLoading = true;
+      try {
+        const r = await fetch('/api/auth/signup', {
+          method: 'POST', credentials: 'same-origin',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ company_name: company, tax_no: taxNo, phone }),
+        });
+        const d = await r.json().catch(() => ({}));
+        if (r.ok) { this.regSuccess = true; return; }
+        this.err = d.error || ('提交失败（HTTP ' + r.status + '）');
+      } catch (e) { this.err = '网络异常：' + e.message; }
+      this.regLoading = false;
+    },
     // 已登录则直接进入看板
     async checkLogged() {
       try { const r = await fetch('/api/auth/me', { credentials: 'same-origin' }); if (r.ok) location.href = '/home'; } catch (e) {}
