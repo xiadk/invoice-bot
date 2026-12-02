@@ -59,7 +59,7 @@ const { WebSocketServer } = require('ws');
 const db = require('./db');
 const auth = require('./lib/auth');
 const tenancy = require('./lib/tenancy');
-const { runImport, importOrderUpload, importInvoiceUpload } = require('./import-to-db');
+const { runImport, importOrderUpload, importInvoiceUpload, readOrderBuyerLogins } = require('./import-to-db');
 const qht = require('./lib/qht');
 const afa = require('./lib/afa');
 const jd = require('./lib/jd-bmall');
@@ -420,6 +420,119 @@ function validTaxNo(s) {
 }
 function validSignupPhone(s) { return RE_SIGNUP_PHONE.test(String(s || '').trim()); }
 const _signupCooldown = new Map(); // phone -> 上次提交时间戳(ms)，同号 60 秒内不重复落库
+
+// ── 平台账号绑定（2026-12-02）─────────────────────────────────────────────
+//   一个数据归属账号（app_user.id）首次成功登录 1688 / 拼多多即锁定其平台账号 ID；
+//   之后的登录 / 拉取 / 导入若属于另一个账号，一律拒绝，防止同一账号混数据。
+//   存量账号四列均为 NULL = 未绑定，首次触发时学习锁定；历史数据一律不动。
+//   解绑只由超管执行（清四列），解绑后下次登录/导入重新学习。
+// ─────────────────────────────────────────────────────────────────────────
+const BIND_COLS = 'ali_bound_unb, ali_bound_login, pdd_bound_uid, pdd_bound_name';
+
+/** 读一个账号的绑定状态（无账号返回 null） */
+async function getBinding(uid) {
+  const rows = await db.query(`SELECT ${BIND_COLS} FROM app_user WHERE id=? LIMIT 1`, [Number(uid)]);
+  return rows[0] || null;
+}
+
+/** 从 1688 Cookie 串里取 unb（平台账号数字 ID） */
+function unbFromCookie(cookie) {
+  const m = String(cookie || '').match(/(?:^|;\s*)unb=([^;\s]+)/i);
+  return m ? decodeURIComponent(m[1]).trim() : '';
+}
+
+/** 从助手回传的 account（'1688 用户 123456'）里取 unb */
+function unbFromAccount(account) {
+  const m = String(account || '').match(/(\d{5,})/);
+  return m ? m[1] : '';
+}
+
+/**
+ * 1688 登录绑定校验：拿 unb，未绑定则锁定，已绑定且不同则拒绝。
+ * 拿不到 unb（老助手/异常回传）时跳过校验，避免把正常登录卡死。
+ */
+async function bindAliLogin(uid, unb, accountName) {
+  unb = String(unb || '').trim();
+  if (!unb) return { ok: true, skipped: true };
+  const b = await getBinding(uid);
+  if (!b) return { ok: false, message: '账号不存在，无法校验平台绑定' };
+  if (b.ali_bound_unb && String(b.ali_bound_unb) !== unb) {
+    return {
+      ok: false, field: 'ali', already: b.ali_bound_unb,
+      message: `该账号已绑定 1688 账号 ${b.ali_bound_unb}，不能登录另一个账号 ${unb}。如确需更换，请联系超级管理员解绑。`,
+    };
+  }
+  if (!b.ali_bound_unb) {
+    await db.query(
+      'UPDATE app_user SET ali_bound_unb=?, ali_bound_login=? WHERE id=? AND (ali_bound_unb IS NULL OR ali_bound_unb=?)',
+      [unb, accountName || null, uid, unb]
+    );
+  }
+  return { ok: true, bound: unb };
+}
+
+/** 服务器直连（ALI_COOKIE 全局覆盖）时校验：覆盖用的账号必须与该账号绑定一致 */
+async function checkAliCookieBinding(uid) {
+  const env = String(process.env.ALI_COOKIE || '').trim();
+  if (!env) return { ok: true, skipped: true };           // 没开全局覆盖 → 走该账号自己的 cookie 文件
+  const unb = unbFromCookie(env);
+  if (!unb) return { ok: true, skipped: true };           // cookie 里没有 unb 标识 → 无法判断，不拦
+  return await bindAliLogin(uid, unb, '');
+}
+
+/**
+ * 1688 数据（导入 Excel / 拉取订单）的买家会员名校验：
+ * - 未锁定会员名且 learn=true（导入）→ 首次学习锁定；一次导入出现多个不同会员名 → 拒绝。
+ * - 未锁定且 learn=false（拉取）→ 跳过，等首次导入来锁定（拉取数据可能是历史混合单，不拿来学习）。
+ * - 已锁定 → 出现任何不一致的会员名 → 拒绝。
+ * - 没有会员名数据（老格式/空列）→ 跳过。
+ */
+async function checkAliDataBinding(uid, logins, learn = true) {
+  const list = [...new Set((logins || []).map((x) => String(x || '').trim()).filter(Boolean))];
+  if (!list.length) return { ok: true, skipped: true };
+  const b = await getBinding(uid);
+  if (!b) return { ok: false, message: '账号不存在，无法校验平台绑定' };
+  if (!b.ali_bound_login) {
+    if (!learn) return { ok: true, skipped: true };   // 拉取：未锁定就先不拦
+    if (list.length > 1) {
+      return {
+        ok: false, field: 'ali',
+        message: `这份数据里出现多个 1688 买家会员名（${list.slice(0, 3).join('、')}），不能混合导入不同账号的数据。`,
+      };
+    }
+    await db.query('UPDATE app_user SET ali_bound_login=? WHERE id=? AND ali_bound_login IS NULL', [list[0], uid]);
+    return { ok: true, learned: list[0] };
+  }
+  const bad = list.find((x) => x !== b.ali_bound_login);
+  if (bad) {
+    return {
+      ok: false, field: 'ali', already: b.ali_bound_login,
+      message: `该账号已绑定 1688 买家「${b.ali_bound_login}」，不能导入/拉取账号「${bad}」的数据。如确需更换，请联系超级管理员解绑。`,
+    };
+  }
+  return { ok: true, bound: b.ali_bound_login };
+}
+
+/** 拼多多登录绑定校验：pdduid 未绑定则锁定，已绑定且不同则拒绝 */
+async function bindPddLogin(uid, pdduid, accountName) {
+  pdduid = String(pdduid || '').trim();
+  if (!pdduid) return { ok: true, skipped: true };
+  const b = await getBinding(uid);
+  if (!b) return { ok: false, message: '账号不存在，无法校验平台绑定' };
+  if (b.pdd_bound_uid && String(b.pdd_bound_uid) !== pdduid) {
+    return {
+      ok: false, field: 'pdd', already: b.pdd_bound_uid,
+      message: `该账号已绑定拼多多账号 ${b.pdd_bound_uid}，不能登录另一个账号 ${pdduid}。如确需更换，请联系超级管理员解绑。`,
+    };
+  }
+  if (!b.pdd_bound_uid) {
+    await db.query(
+      'UPDATE app_user SET pdd_bound_uid=?, pdd_bound_name=? WHERE id=? AND (pdd_bound_uid IS NULL OR pdd_bound_uid=?)',
+      [pdduid, accountName || null, uid, pdduid]
+    );
+  }
+  return { ok: true, bound: pdduid };
+}
 
 // ─────────────────────────────────────────────────────────────────────────
 // HTTP 工具
@@ -1576,6 +1689,10 @@ const OP_ACTIONS = {
   'collect.send': (d) => `对 ${d.count} 家公司发送催收消息：${d.companies}`,
   'import.invoice': (d) => `导入了税务发票数据（文件：${d.file}；新增 ${d.inserted} 行，更新 ${d.updated} 行）`,
   'import.order': (d) => `导入了1688订单数据（文件：${d.file}；新增 ${d.inserted} 单，更新 ${d.updated} 单）`,
+  // 平台账号绑定（2026-12-02）：登录/拒收日志，便于追溯谁在混账号
+  'ali.login': (d) => `登录1688${d.ok === false ? '（失败）' : '（成功）'}${d.reason === 'binding' ? '：换账号被拒（平台绑定）' : ''}`,
+  'import.order.reject': (d) => `导入1688订单被拒（平台绑定）：${d.message || '账号不一致'}（文件：${d.file || ''}）`,
+  'admin.unbind.platform': (d) => `解绑了账号 #${d.targetUserId || ''} 的${d.platform === 'ali' ? '1688' : d.platform === 'pdd' ? '拼多多' : '全部平台'}绑定`,
   'query.filter': (d) => `根据催收状态为「${d.collect}」、开票状态为「${d.invoice}」、搜索内容为「${d.keyword}」查询`,
   'view.day.orders': (d) => `点击了 ${d.date} 的支付订单总金额进行查看`,
   'view.day.invoices': (d) => `点击了 ${d.date} 的每日已开票金额进行查看`,
@@ -1638,7 +1755,7 @@ const OP_ACTIONS = {
   'pdd.orders.sync': (d) => `拉取了拼多多全部订单${d.full ? '（全量）' : '（增量）'}`, 
   'ali.orders.sync': (d) => `同步了 1688 订单${d.startDateTime ? '（起 ' + d.startDateTime + '）' : ''}`,
   'pdd.login.start': (d) => `发起了「登录拼多多」（${d.tenantId ? '用户 ' + d.tenantId : '本人'}）`,
-  'pdd.login': (d) => `登录拼多多${d.ok ? '（成功）' : '（失败）'}`,
+  'pdd.login': (d) => `登录拼多多${d.ok ? '（成功）' : '（失败）'}${d.reason === 'binding' ? '：换账号被拒（平台绑定）' : ''}`,
   'pdd.logout': (d) => `退出了拼多多账号`
     + (d.accountName ? `「${d.accountName}」` : '')
     + (d.pdduid ? `（ID ${d.pdduid}）` : '')
@@ -2226,7 +2343,7 @@ function onJdLoginDone(uid, msg) {
  * 助手回报「登录拼多多」结果：Cookie 串入库（pdd_session），并标记任务完成/失败。
  * 与牵牛花的差别：牵牛花存结构化 cookies 数组，拼多多只需要一整条 Cookie 串 + pdduid。
  */
-function onPddLoginDone(uid, msg) {
+async function onPddLoginDone(uid, msg) {
   const ctx = PDD_LOGINS.get(String((msg && msg.taskId) || ''));
   if (!ctx || ctx.userId !== Number(uid) || ctx.status !== 'pending') return;
   if (!msg.ok) {
@@ -2242,6 +2359,14 @@ function onPddLoginDone(uid, msg) {
     logOp(Number(uid), 'pdd.login', { ok: false });
     return;
   }
+  // 平台账号绑定：首次登录锁定 pdduid，换账号登录直接拒绝
+  const chk = await bindPddLogin(ctx.userId, msg.pdduid, String(msg.account || msg.accountName || '').slice(0, 128));
+  if (!chk.ok) {
+    ctx.status = 'failed';
+    ctx.message = chk.message;
+    logOp(Number(uid), 'pdd.login', { ok: false, reason: 'binding' });
+    return;
+  }
   pdd.saveSession({
     userId: ctx.userId,
     cookie,
@@ -2254,7 +2379,7 @@ function onPddLoginDone(uid, msg) {
     ctx.cookieCount = String(cookie).split(';').filter((s) => s.trim()).length;
     ctx.writtenAt = new Date();
     ctx.message = `登录态已更新（${ctx.cookieCount} 个 Cookie）`;
-    logOp(Number(uid), 'pdd.login', { ok: true });
+    logOp(Number(uid), 'pdd.login', { ok: true, pdduid: String(msg.pdduid || '') });
     // 登录后立刻把昵称拉回来（接口不需要风控签名），页面顶部即可显示「登录的是哪个账号」
     pdd.refreshProfile(ctx.userId).then((p) => {
       if (p && p.ok && p.nickname) ctx.accountName = p.nickname;
@@ -2271,7 +2396,7 @@ function onPddLoginDone(uid, msg) {
  * （mtop 直连取数用的就是它）。登录态按账号隔离，不写全局文件。
  * 与拼多多不同：1688 的服务器侧登录态是文件不是数据库 —— saveCookie / clearCookie 都在 lib/ali-orders.js。
  */
-function onAliLoginDone(uid, msg) {
+async function onAliLoginDone(uid, msg) {
   const ctx = ALI_LOGINS.get(String((msg && msg.taskId) || ''));
   if (!ctx || ctx.status !== 'pending') return;
   // 接受两种情况：助手就是该账号本人的电脑；或管理员代入该账号、登录窗口开在管理员电脑上
@@ -2289,13 +2414,22 @@ function onAliLoginDone(uid, msg) {
     logOp(Number(uid), 'ali.login', { ok: false });
     return;
   }
+  // 平台账号绑定：首次登录锁定 unb，换账号登录直接拒绝（不动存量：未绑定账号首次触发才写入）
+  const unb = unbFromCookie(cookie) || unbFromAccount(msg.account);
+  const chk = await bindAliLogin(ctx.userId, unb, String(msg.account || '').slice(0, 128));
+  if (!chk.ok) {
+    ctx.status = 'failed';
+    ctx.message = chk.message;
+    logOp(Number(uid), 'ali.login', { ok: false, reason: 'binding' });
+    return;
+  }
   try {
     const r = aliOrders.saveCookie(ctx.userId, cookie);
     ctx.status = 'done';
     ctx.cookieCount = cookie.split(';').filter((s) => s.trim()).length;
     ctx.writtenAt = new Date();
     ctx.message = `登录态已更新（${ctx.cookieCount} 个 Cookie${r && r.envOverridden ? '，注意环境变量 ALI_COOKIE 仍在生效' : ''}）`;
-    logOp(Number(uid), 'ali.login', { ok: true });
+    logOp(Number(uid), 'ali.login', { ok: true, unb: unb || '' });
   } catch (e) {
     ctx.status = 'failed';
     ctx.message = '保存登录态失败：' + String((e && e.message) || e).slice(0, 200);
@@ -2662,6 +2796,14 @@ function onAliFetchPage(uid, msg) {
     const p = ctx.progress || {};
     if (phase === 'orders') {
       const mapped = rows.map((o) => aliOrders.mapOrder(o, ctx.userId)).filter(Boolean);
+      // 平台账号绑定：助手浏览器若被手动切成别的 1688 账号，拉取数据会员名会与绑定不符 → 拒收本页
+      const buyLogins = mapped.map((m) => m.buyer_login).filter(Boolean);
+      const bindChk = await checkAliDataBinding(ctx.userId, buyLogins, false);
+      if (!bindChk.ok) {
+        ctx._bindingReject = bindChk.message;
+        aliPushLog(ctx, '✗ 拉取被拒（平台绑定）：' + bindChk.message);
+        return;
+      }
       const r = mapped.length
         ? await aliOrders.upsertOrders(mapped, ctx.userId)
         : { saved: 0, inserted: 0 };
@@ -2708,6 +2850,17 @@ function onAliFetchDone(uid, msg) {
     if (ctx._chain) await ctx._chain.catch(() => null);
     ctx.finishedAt = Date.now();
     ctx.expiresAt = Date.now() + ALI_TASK_TTL_MS;
+
+    // 平台绑定拒收：整批标记为失败，不允许「部分页成功」蒙混过去
+    if (ctx._bindingReject) {
+      ctx.status = 'failed';
+      ctx.message = ctx._bindingReject;
+      aliPushLog(ctx, '✗ ' + ctx._bindingReject);
+      logOp(Number(uid), 'ali.orders.sync', {
+        ok: false, tenantId: ctx.userId, via: 'agent', reason: 'binding', message: ctx._bindingReject,
+      });
+      return;
+    }
 
     if (!msg.ok) {
       const why = aliOrders.explainRet(msg.ret);
@@ -3686,6 +3839,7 @@ async function listUsers() {
            u.replenish_enabled, u.price_enabled, u.after_sale_enabled, u.brand_id, b.name AS brand_name,
            u.supplier_enabled, u.waybill_enabled, u.replenish_order_enabled, u.staff_enabled,
            u.slowmove_enabled, u.product_sync_enabled,
+           u.ali_bound_unb, u.ali_bound_login, u.pdd_bound_uid, u.pdd_bound_name,
            u.owner_id, ow.username AS owner_username, ${EXPIRY_COLS},
            (SELECT COUNT(*) FROM invoice_order o WHERE o.user_id = u.id)              AS order_count,
            (SELECT COUNT(DISTINCT o.seller_company) FROM invoice_order o WHERE o.user_id = u.id) AS company_count,
@@ -3723,6 +3877,9 @@ async function listUsers() {
     // 滞销品列表 / 商品同步（2026-11-18，独立菜单权限）
     slowmoveEnabled: u.role === 'admin' ? true : !!Number(u.slowmove_enabled),
     productSyncEnabled: u.role === 'admin' ? true : !!Number(u.product_sync_enabled),
+    // 平台账号绑定（2026-12-02）：一个账号只绑一个 1688 + 一个拼多多，超管可解绑
+    aliBoundUnb: u.ali_bound_unb || '', aliBoundLogin: u.ali_bound_login || '',
+    pddBoundUid: u.pdd_bound_uid || '', pddBoundName: u.pdd_bound_name || '',
     // 员工管理（v0.3.13）：超管恒为 true（走用户管理），主体账号按列开关
     staffEnabled: u.role === 'admin' ? true : !!Number(u.staff_enabled),
     // 员工号标记（v0.2.104）：ownerId 非空表示数据归属主体账号，自己名下没有业务数据
@@ -4597,6 +4754,12 @@ const server = http.createServer(async (req, res) => {
       }
 
       // ── 路线 B：服务器直连（助手离线/版本过低时的兜底）──
+      // 平台账号绑定：若运维用 ALI_COOKIE 全局覆盖，先校验覆盖账号与该账号绑定是否一致。
+      const cookieChk = await checkAliCookieBinding(Number(tenantId));
+      if (!cookieChk.ok) {
+        pushLog('✗ 拉取被拒（平台绑定）：' + cookieChk.message);
+        return sendJson(res, 200, { ok: false, reason: 'binding', message: cookieChk.message });
+      }
       pushLog('开始同步 1688 订单…（本机助手未连接或版本过低，这次由服务器直连；'
         + '服务器出口 IP 已被 1688 风控，很可能被要求人机验证）');
 
@@ -5013,6 +5176,21 @@ const server = http.createServer(async (req, res) => {
         : kind === 'orders' ? '1688订单'
         : kind === 'price_ref' ? '比价补货单明细' : '前置仓补货参考';
       taskLog(t, `▶ 上传导入（${kindLabel}）：${safeName} · ${(buf.length / 1024).toFixed(0)}KB`);
+
+      // 平台账号绑定（2026-12-02）：订单导入前校验买家会员名，防止把别的 1688 账号的数据导进本账号。
+      // 首次导入学习并锁定；之后不一致直接拒收（文件已暂存但不会入库）。
+      if (kind === 'orders') {
+        let logins = [];
+        try { logins = readOrderBuyerLogins(dest); } catch (be) { /* 读不出列就跳过校验，交给主导入报错 */ }
+        const bindChk = await checkAliDataBinding(Number(tenantId), logins);
+        if (!bindChk.ok) {
+          taskLog(t, `✗ 导入被拒（平台绑定）：${bindChk.message}`);
+          logOp(user, 'import.order.reject', { file: safeName, reason: 'binding', message: bindChk.message });
+          return sendJson(res, 400, { ok: false, kind, error: bindChk.message, file: safeName, reason: 'binding' });
+        }
+        if (bindChk.learned) taskLog(t, `· 已识别并锁定 1688 买家会员名：${bindChk.learned}`);
+      }
+
       const r = kind === 'invoices'
         ? await importInvoiceUpload(tenantId, dest, safeName)
         : kind === 'orders'
@@ -8773,6 +8951,25 @@ const server = http.createServer(async (req, res) => {
           status: r.status, ip: r.ip, createdAt: r.created_at,
         }));
         return sendJson(res, 200, { applies });
+      }
+      // 平台账号绑定：超管解绑（清空该账号的 1688/拼多多绑定，解绑后可重新登录/导入学习）
+      if (method === 'POST' && p === '/api/admin/platform-binding/unbind') {
+        const b = await readBody(req);
+        const id = Number(b.id);
+        const platform = String(b.platform || '').toLowerCase();
+        if (!id) return sendJson(res, 400, { ok: false, error: '缺少用户 ID' });
+        if (platform !== 'ali' && platform !== 'pdd' && platform !== 'all') {
+          return sendJson(res, 400, { ok: false, error: 'platform 必须是 ali / pdd / all' });
+        }
+        const cols = platform === 'ali' ? ['ali_bound_unb', 'ali_bound_login']
+          : platform === 'pdd' ? ['pdd_bound_uid', 'pdd_bound_name']
+          : ['ali_bound_unb', 'ali_bound_login', 'pdd_bound_uid', 'pdd_bound_name'];
+        await db.query(
+          `UPDATE app_user SET ${cols.map((c) => `\`${c}\`=NULL`).join(', ')} WHERE id=?`,
+          [id]
+        );
+        await logOp(user, 'admin.unbind.platform', { targetUserId: id, platform });
+        return sendJson(res, 200, { ok: true, id, platform });
       }
       if (method === 'POST' && p === '/api/admin/users/create') {
         return sendJson(res, 200, await createUser(await readBody(req), user));

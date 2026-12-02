@@ -2775,6 +2775,19 @@
                 </template>
               </template>
             </el-table-column>
+            <!-- 平台账号绑定（2026-12-02）：一个账号只绑一个 1688 + 一个拼多多；超管可解绑 -->
+            <el-table-column label="平台绑定" min-width="180">
+              <template slot-scope="p">
+                <div style="font-size:12px;line-height:18px">
+                  <el-tag size="mini" :type="p.row.aliBoundUnb || p.row.aliBoundLogin ? 'success' : 'info'">1688</el-tag>
+                  <span class="loginid">{{ p.row.aliBoundLogin || p.row.aliBoundUnb || '未绑定' }}</span>
+                </div>
+                <div style="font-size:12px;line-height:18px">
+                  <el-tag size="mini" :type="p.row.pddBoundUid ? 'success' : 'info'">拼多多</el-tag>
+                  <span class="loginid">{{ p.row.pddBoundName || p.row.pddBoundUid || '未绑定' }}</span>
+                </div>
+              </template>
+            </el-table-column>
             <el-table-column label="操作" width="350">
               <template slot-scope="p">
                 <div style="display:flex;gap:6px;flex-wrap:wrap">
@@ -2783,6 +2796,14 @@
                   <el-button v-if="p.row.role !== 'admin' && p.row.expiresAt" size="mini" type="warning" plain @click="extendUser(p.row)">续期</el-button>
                   <el-button v-if="p.row.role !== 'admin'" size="mini" @click="openUserEdit(p.row)">编辑</el-button>
                   <el-button size="mini" @click="resetPwd(p.row)">重置密码</el-button>
+                  <el-dropdown v-if="p.row.aliBoundUnb || p.row.aliBoundLogin || p.row.pddBoundUid" trigger="click" @command="cmd => unbindPlatform(p.row, cmd)">
+                    <el-button size="mini" type="warning" plain>解绑<i class="el-icon-arrow-down el-icon--right"></i></el-button>
+                    <el-dropdown-menu slot="dropdown">
+                      <el-dropdown-item v-if="p.row.aliBoundUnb || p.row.aliBoundLogin" command="ali">解绑 1688</el-dropdown-item>
+                      <el-dropdown-item v-if="p.row.pddBoundUid" command="pdd">解绑 拼多多</el-dropdown-item>
+                      <el-dropdown-item divided command="all">解绑全部</el-dropdown-item>
+                    </el-dropdown-menu>
+                  </el-dropdown>
                   <el-button v-if="p.row.username !== 'admin' && p.row.status === 'active'" size="mini" type="danger" plain @click="toggleStatus(p.row, 'disabled')">禁用</el-button>
                   <el-button v-if="p.row.username !== 'admin' && p.row.status !== 'active'" size="mini" @click="toggleStatus(p.row, 'active')">启用</el-button>
                   <el-button v-if="p.row.username !== 'admin'" size="mini" type="danger" plain @click="deleteUserRow(p.row)">删除</el-button>
@@ -10748,6 +10769,14 @@ const vm = new Vue({
       const d = await this.api('/api/admin/users/password', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: u.id, password: pw }) });
       if (d.error) this.$message.error('重置失败: ' + d.error);
       else this.$alert(`已重置「${u.username}」的密码；该用户现有的登录会话已失效。`, '重置成功', { type: 'success' });
+    },
+    // 平台账号绑定：超管解绑（解绑后该账号下次登录/导入会重新学习并锁定新账号）
+    async unbindPlatform(u, platform) {
+      const label = platform === 'ali' ? '1688' : platform === 'pdd' ? '拼多多' : '全部平台';
+      try { await this.$confirm(`确认解绑「${u.username}」的${label}账号绑定？\n\n解绑后该账号下次登录/导入会重新锁定，期间可绑定另一个平台账号。`, '解绑平台账号', { type: 'warning' }); } catch (e) { return; }
+      const d = await this.api('/api/admin/platform-binding/unbind', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: u.id, platform }) });
+      if (d.error) this.$message.error('解绑失败: ' + d.error);
+      else { this.$message.success('已解绑' + label); this.loadUsers(); }
     },
     async toggleStatus(u, status) {
       const tip = status === 'disabled' ? `确认禁用「${u.username}」？禁用后该账号无法登录，已登录的会话立即失效。` : `确认启用「${u.username}」？`;

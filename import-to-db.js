@@ -146,6 +146,28 @@ function parseOrderFile(file) {
   return { orders: [...orders.values()], totalRows };
 }
 
+/**
+ * 只读订单 Excel 的「买家会员名」列 → 去重集合（用于平台账号绑定校验，不入库）。
+ * 买家会员名 = 当前导出这份数据的 1688 账号标识；首次导入时学习并锁定到该账号，
+ * 之后导入/拉取的会员名若与绑定值不一致，服务端拒绝入库（防止混账号数据）。
+ * 表头没有该列 / 全空时返回空数组，调用方据此跳过校验（避免误伤老格式 Excel）。
+ */
+function readOrderBuyerLogins(file) {
+  const wb = XLSX.readFile(file);
+  const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: true });
+  if (rows.length < 2) return [];
+  const idx = rows[0].indexOf(ORDER_COLS.buyer_login);
+  if (idx < 0) return [];
+  const set = new Set();
+  for (let i = 1; i < rows.length; i++) {
+    const r = rows[i];
+    if (!r || !r[idx.order_no]) continue; // 与主导入口径一致：多 SKU 续行没有订单编号
+    const v = cut(r[idx], 128);
+    if (v) set.add(v);
+  }
+  return [...set];
+}
+
 // ──────────────────────── 解析「已开票订单」 ────────────────────────
 
 const INVOICE_COLS = {
@@ -873,7 +895,7 @@ async function runImport(opts) {
 
 module.exports = {
   runImport, importOrders, importInvoices, applyInvoiceStatus, migrateLegacySentLog,
-  importOrderUpload, importInvoiceUpload,
+  importOrderUpload, importInvoiceUpload, readOrderBuyerLogins,
   matchSeller, autoMapSellers, rematchSellers, normName, toDateTime,
 };
 

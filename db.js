@@ -1044,6 +1044,21 @@ async function migrate(conn, dbName) {
       "COMMENT '是否允许查看售后管理页（1=开启，超级管理员始终可见）'"
     );
   }
+  // ── 平台账号绑定（2026-12-02）────────────────────────────────────────────
+  //   一个数据归属账号（app_user.id）首次登录即锁定一个 1688 + 一个拼多多平台账号：
+  //   ali_bound_unb / pdd_bound_uid 是平台账号 ID（登录回传，锁死）；
+  //   ali_bound_login / pdd_bound_name 是展示名（1688 会员名首次拉取/导入时学习）。
+  //   四列全部默认 NULL —— 存量账号保持「未绑定」，历史数据一律不动；首次登录才写入。
+  for (const [col, def] of Object.entries({
+    ali_bound_unb: "VARCHAR(64) DEFAULT NULL COMMENT '绑定的1688平台账号ID(unb)，首次登录锁定，换号拒收'",
+    ali_bound_login: "VARCHAR(128) DEFAULT NULL COMMENT '绑定的1688会员名(buyer_login)，首次拉取/导入时学习'",
+    pdd_bound_uid: "VARCHAR(64) DEFAULT NULL COMMENT '绑定的拼多多账号ID(pdduid)，首次登录锁定，换号拒收'",
+    pdd_bound_name: "VARCHAR(128) DEFAULT NULL COMMENT '绑定的拼多多账号名(展示用)'",
+  })) {
+    if (!(await colExists('app_user', col))) {
+      await q(`ALTER TABLE \`app_user\` ADD COLUMN \`${col}\` ${def}`);
+    }
+  }
   // 品牌级商品主数据：一次同步写入，同品牌下所有用户共享
   if (!(await tableExists('brand_product'))) {
     await q(
