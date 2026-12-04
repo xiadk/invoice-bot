@@ -748,6 +748,8 @@
             <span class="spacer"></span>
             <el-button size="small" @click="openUpload('orders')" title="导入1688订单数据：上传从 1688 导出的订单 Excel 并导入（重复订单按最新数据更新）">导入订单</el-button>
             <el-button size="small" @click="openUpload('invoices')" title="导入税务局发票数据：上传从电子税务局导出的发票 Excel 并导入（重复发票按最新数据更新）">导入发票</el-button>
+            <el-button size="small" :loading="taxFetching" :disabled="readonly || taxFetching" @click="startTaxFetch"
+                       title="助手自动拉取税务局发票：日期自动取「最后一张发票往前 1 天 ~ 今天」，本机助手开窗后你手动登录，脚本自动查询导出并导入">助手拉取发票</el-button>
             <el-button size="small" type="primary" :disabled="readonly" @click="batchSend"
                        title="发送话术里的抬头/税号/邮箱取本账号默认抬头（系统管理 → 用户管理 维护）">发送催收消息 ({{ selectedCount }})</el-button>
           </div>
@@ -6058,7 +6060,7 @@ const vm = new Vue({
       // 趋势
       trendDays: [],
       // 任务
-      task: null,
+      task: null, taxFetching: false,
       // 助手
       agent: { online: false, connected: false, loggedIn: false }, agentVer: '',
       agentVersion: null,   // /api/agent/status.version：最低要求 / 当前可分发包 / 是否拦人
@@ -6956,7 +6958,7 @@ const vm = new Vue({
         timeInfo = ` · 已用${fmtDur(elapsed)}`;
         if (t.running && t.done > 0) timeInfo += ` · 约剩${fmtDur((t.total - t.done) * (elapsed / t.done))}`;
       }
-      return (t.type === 'send' ? '发送催收消息' : (t.type === 'export' ? '导入1688订单' : '任务'))
+      return (t.type === 'send' ? '发送催收消息' : (t.type === 'export' ? '导入1688订单' : (t.type === 'tax_fetch' ? '税务局发票自动拉取' : '任务')))
         + `：${t.done}/${t.total}` + (t.current ? ` · 当前: ${t.current}` : '') + ` · 成功${t.ok} 失败${t.fail}` + timeInfo;
     },
     logHtml() {
@@ -10889,6 +10891,36 @@ const vm = new Vue({
     },
     onOpLogPage(p) { this.opLog.page = p; this.loadOpLog(); },
     onOpLogSize(s) { this.opLog.size = s; this.opLog.page = 1; this.loadOpLog(); },
+
+    // ══════ 税务局发票自动拉取（本机助手）══════
+    async startTaxFetch() {
+      if (this.readonly) { this.$message.warning('只读模式下不能拉取'); return; }
+      if (this.taxFetching) return;
+      if (!this.agent || !this.agent.online) {
+        this.$message.warning('本机助手未连接：请先在本机启动「催收小助手」并完成绑定');
+        return;
+      }
+      try {
+        const pv = await this.api('/api/agent/tax-fetch/preview');
+        if (!pv || pv.error) throw new Error((pv && pv.error) || '日期预览失败');
+        const rangeText = pv.mode === 'incremental'
+          ? `库里最后一张发票是 ${pv.lastInvoiceDate}，本次将拉取 ${pv.dateStart} ~ ${pv.dateEnd}（往前多覆盖 1 天）`
+          : `库里暂无发票数据，本次将拉取最近 30 天：${pv.dateStart} ~ ${pv.dateEnd}`;
+        await this.$confirm(`即将通过本机助手自动拉取税务局发票。\n\n${rangeText}。\n\n开始后助手会弹出税务局窗口，请你手动登录（账号密码/短信/扫码由你本人操作，助手不读取）；登录后脚本会自动查询导出。若某步点不中，请在窗口里手动完成，下载会被自动捕获并导入。\n\n拉取期间请勿关闭窗口。`, '助手拉取税务局发票', { type: 'info', confirmButtonText: '开始拉取' });
+      } catch (e) {
+        if (e === 'cancel' || e === 'close') return;
+        this.$message.error('无法开始拉取：' + e.message);
+        return;
+      }
+      this.taxFetching = true;
+      try {
+        const d = await this.api('/api/agent/tax-fetch', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+        if (d && d.error) { this.$message.error('拉取失败：' + d.error); return; }
+        this.$message.success('已下发拉取任务：请在弹出的税务局窗口里手动登录，进度见上方任务卡');
+        this.pollTask();
+      } catch (e) { this.$message.error('请求失败：' + e.message); }
+      finally { this.taxFetching = false; }
+    },
 
     // ══════ 导入上传 ══════
     openUpload(kind) {

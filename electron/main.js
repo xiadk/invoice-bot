@@ -22,6 +22,7 @@ const { createStore } = require('./store');
 const { AgentClient } = require('./agent/ws-client');
 const sender = require('./agent/sender');
 const orderExport = require('./agent/order-export');
+const taxInvoice = require('./agent/tax-invoice');
 const qnhLogin = require('./agent/qnh-login');
 const jdLogin = require('./agent/jd-login');
 const pddLogin = require('./agent/pdd-login');
@@ -116,6 +117,8 @@ const LOGOUT_WINDOWS = {
   sdc: [() => sdc.peekWindow(), () => sdc.peekApiWindow(), () => sdc.peekChatWindow()],
   // 京东万商：登录窗口同时承载页内取价，关掉即可释放分区
   jd: [() => jdLogin.peekWindow()],
+  // 电子税务局：发票拉取窗口（用户手动登录，persist:tax 分区）
+  tax: [() => taxInvoice.peekWindow()],
 };
 
 /**
@@ -286,6 +289,13 @@ function startAgent() {
   }));
   // 「导入1688订单数据」内核：在同一 1688 分区里按条件导出报表并回传服务器
   client.setExportHandler((m, api) => orderExport.runExport(m, api, {
+    serverUrl: store.get('serverUrl'),
+    deviceToken: store.get('deviceToken'),
+  }));
+  // 「税务局发票自动拉取」内核：服务器算好日期（最后一张发票往前重叠 1 天 ~ 今天），
+  // 本机开窗让用户手动登录 → 脚本在真实页面里查询导出（点不中则人工接管，下载全程捕获）→
+  // 文件回传服务器复用「导入发票」逻辑入库。
+  client.setTaxFetchHandler((m, api) => taxInvoice.runFetch(m, api, {
     serverUrl: store.get('serverUrl'),
     deviceToken: store.get('deviceToken'),
   }));
