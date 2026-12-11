@@ -24,7 +24,16 @@ const { app, session } = require('electron');
 const siteFrame = require('../ui/site-frame');
 
 const PARTITION = 'persist:tax';
-const ETAX_URL = 'https://etax.chinatax.gov.cn/';
+// ⚠ 入口更正（2026-12-04 实测）：原来用的 https://etax.chinatax.gov.cn/ 是「自然人电子税务局」
+//   （个人所得税口径），而且挂瑞数反爬——Electron 窗口打开后只有空 body（title 只剩域名），
+//   用户浏览器能开是因为有完整指纹/Cookie，助手复现不出来。企业发票要走「全国统一规范电子税务局」，
+//   各省独立域名；本项目客户在广东，固定用广东入口（实测 Electron 可正常渲染，无需反爬绕过）。
+const ETAX_URL = 'https://etax.guangdong.chinatax.gov.cn:8443/';
+// 备选入口（广东入口临时不可达时按顺序尝试；都是 chinatax.gov.cn 域，isTax 白名单内）
+const ETAX_FALLBACKS = [
+  'https://etax.guangdong.chinatax.gov.cn/xxmh/',
+  'https://guangdong.chinatax.gov.cn/gdsw/index.shtml',
+];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 let win = null;
@@ -195,9 +204,21 @@ async function openTaxWindow(api) {
   win.webContents.setWindowOpenHandler(({ url }) => ({ action: isTax(url) ? 'allow' : 'deny' }));
   win.webContents.on('will-navigate', (e, url) => { if (!isTax(url)) e.preventDefault(); });
   win.on('closed', () => { win = null; });
-  api.log('已打开电子税务局窗口，请在窗口里手动登录（账号密码/短信/扫码都由你本人操作，助手不读取）');
-  try { await Promise.race([win.webContents.loadURL(ETAX_URL), sleep(40000)]); }
-  catch (e) { /* SPA 常见 did-finish-load 迟不触发，继续按 URL 判断 */ }
+  api.log('已打开电子税务局（广东）窗口，请在窗口里手动登录（账号密码/短信/扫码都由你本人操作，助手不读取）');
+  // 逐个尝试入口：拿到「有正文的页面」才算打开成功。瑞数/反爬返回空 body 时自动换下一个，
+  // 不再让用户对着白屏干等 8 分钟（2026-12-04 etax.chinatax.gov.cn 就是这个坑）。
+  for (const url of [ETAX_URL, ...ETAX_FALLBACKS]) {
+    try { await Promise.race([win.webContents.loadURL(url), sleep(12000)]); }
+    catch (e) { /* SPA 常见 did-finish-load 迟不触发，继续按页面内容判断 */ }
+    await sleep(2500);
+    const state = await exec(wc, `({url:location.href, len:document.body?document.body.innerText.length:0})`, 6000, '检查页面').catch(() => null);
+    if (state && Number(state.len) > 30) {
+      api.log(`✓ 页面已打开（${String(state.url).slice(0, 70)}）`);
+      return win;
+    }
+    api.log(`⚠ 入口打开后是空白页（${url.slice(0, 60)}），自动尝试下一个入口…`);
+  }
+  api.log('⚠ 所有入口都未渲染出正文；窗口仍开着，请在地址栏手动输入你们税务局电子税务局网址，或把该网址发给我们加入候选');
   return win;
 }
 

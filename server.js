@@ -2063,7 +2063,7 @@ const ALI_TASK_TTL_MS = 60 * 60 * 1000;        // 完成后保留 1 小时供前
 // RGV587），换账号、换 Cookie、换令牌都一样；只有用户本机的浏览器会话能过。
 const ALI_FETCH_MIN_AGENT = '0.3.51';
 // 支持「本机助手代拉税务局发票」的最低版本（0.3.52 起才有 tax_fetch 内核）
-const TAX_FETCH_MIN_AGENT = '0.3.52';
+const TAX_FETCH_MIN_AGENT = '0.3.53';
 const PDD_APPLY_TIMEOUT_MS = Number(process.env.PDD_APPLY_TIMEOUT_MS) || 10 * 60 * 1000;
 const PDD_APPLY_TTL_MS = PDD_APPLY_TIMEOUT_MS + 5 * 60 * 1000;
 // 支持「申请发票」的最低助手版本
