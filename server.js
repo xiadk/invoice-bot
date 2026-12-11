@@ -1693,6 +1693,7 @@ const OP_ACTIONS = {
   'ali.login': (d) => `登录1688${d.ok === false ? '（失败）' : '（成功）'}${d.reason === 'binding' ? '：换账号被拒（平台绑定）' : ''}`,
   'import.order.reject': (d) => `导入1688订单被拒（平台绑定）：${d.message || '账号不一致'}（文件：${d.file || ''}）`,
   'admin.unbind.platform': (d) => `解绑了账号 #${d.targetUserId || ''} 的${d.platform === 'ali' ? '1688' : d.platform === 'pdd' ? '拼多多' : '全部平台'}绑定`,
+  'admin.reset.platform': (d) => `清空了账号 #${d.targetUserId || ''}（${d.username || ''}）的${d.platform === 'ali' ? '1688' : d.platform === 'pdd' ? '拼多多' : ''}绑定及 ${d.deleted || 0} 条订单数据（不可恢复）`,
   'query.filter': (d) => `根据催收状态为「${d.collect}」、开票状态为「${d.invoice}」、搜索内容为「${d.keyword}」查询`,
   'view.day.orders': (d) => `点击了 ${d.date} 的支付订单总金额进行查看`,
   'view.day.invoices': (d) => `点击了 ${d.date} 的每日已开票金额进行查看`,
@@ -2062,6 +2063,8 @@ const ALI_TASK_TTL_MS = 60 * 60 * 1000;        // 完成后保留 1 小时供前
 // 为什么必须代拉：1688 对服务器出口 IP 的业务接口下发了人机验证（FAIL_SYS_USER_VALIDATE /
 // RGV587），换账号、换 Cookie、换令牌都一样；只有用户本机的浏览器会话能过。
 const ALI_FETCH_MIN_AGENT = '0.3.51';
+// 支持「本机助手代拉税务局发票」的最低版本（0.3.52 起才有 tax_fetch 内核）
+const TAX_FETCH_MIN_AGENT = '0.3.53';
 const PDD_APPLY_TIMEOUT_MS = Number(process.env.PDD_APPLY_TIMEOUT_MS) || 10 * 60 * 1000;
 const PDD_APPLY_TTL_MS = PDD_APPLY_TIMEOUT_MS + 5 * 60 * 1000;
 // 支持「申请发票」的最低助手版本
@@ -3132,6 +3135,20 @@ function handleAgentMessage(uid, msg) {
     }
     return;
   }
+  // ── 「税务局发票自动拉取」流程：助手回报进度/结果 ──
+  if (msg.type === 'tax_log') {
+    const ctx = TAX_FETCHES.get(String(msg.taskId || ''));
+    if (ctx && ctx.userId === Number(uid)) taskLog(ctx.taskState, '· ' + String(msg.text || '').slice(0, 300));
+    return;
+  }
+  if (msg.type === 'tax_done') {
+    const ctx = TAX_FETCHES.get(String(msg.taskId || ''));
+    if (ctx && ctx.userId === Number(uid)) {
+      if (msg.ok) taskLog(ctx.taskState, '✓ 助手回报：税务局导出下载完成，文件已回传（导入结果见上方步骤）');
+      finishTaxFetch(ctx, !!msg.ok, msg.error || null);
+    }
+    return;
+  }
   // ── 「1688比价」流程：助手逐单回传待付款订单 / 回报抓取与上色结果 ──
   if (msg.type === 'price_order') {
     const c = PRICECHECK.get(String(msg.taskId || ''));
@@ -3314,6 +3331,100 @@ async function doExportOrders(userId, { dateStart, dateEnd }) {
     if (!ok) {
       taskLog(taskState, '✗ 下发失败：本机助手通道已断开');
       finishExport(ctx, false, '下发时通道已断开');
+    }
+  });
+}
+
+// ── 「助手自动拉取税务局发票」：日期自动推算 + 下发 tax_fetch + 文件回传入库 ──
+//   （2026-12-04）税务局没有服务器直连接口，登录/查询/导出只能在用户本机浏览器做，
+//   所以复用与 1688 订单导出同构的链路：助手开窗→用户手动登录→脚本查询导出→下载→回传入库。
+/** 推算本次拉取的开票日期范围：
+ *  起点 = 库里最后一张发票的开票日期往前多 1 天（重叠兜底，防边界漏单）；
+ *  终点 = 今天。库里没有任何发票时用 today-30d 作为起点。
+ *  返回 { dateStart, dateEnd, lastInvoiceDate, mode }。 */
+async function taxDateRange(userId) {
+  const today = new Date();
+  const fmt = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const dateEnd = fmt(today);
+  const rows = await db.query(
+    'SELECT DATE(MAX(`invoice_date`)) AS last_date FROM `issued_invoice` WHERE `user_id` = ?',
+    [userId]
+  ).catch(() => []);
+  const raw = rows && rows[0] && rows[0].last_date;
+  if (raw) {
+    const last = new Date(raw);
+    if (!isNaN(last.getTime())) {
+      last.setDate(last.getDate() - 1);            // 往前多一天重叠
+      if (fmt(last) > dateEnd) last.setTime(today.getTime());
+      return { dateStart: fmt(last), dateEnd, lastInvoiceDate: fmt(new Date(raw)), mode: 'incremental' };
+    }
+  }
+  const start = new Date(today.getTime());
+  start.setDate(start.getDate() - 30);             // 无历史数据时默认最近 30 天
+  return { dateStart: fmt(start), dateEnd, lastInvoiceDate: null, mode: 'initial' };
+}
+
+/** 进行中的税务局拉取任务：taskId -> ctx（与 EXPORTS 同构，独立 map 避免串扰） */
+const TAX_FETCHES = new Map();
+const TAX_FETCH_TIMEOUT_MS = 12 * 60 * 1000;        // 含用户手动登录等待，给足 12 分钟
+
+function finishTaxFetch(ctx, ok, error, keepCtxMs) {
+  if (ctx.finished) return;
+  ctx.finished = true;
+  clearTimeout(ctx.timer);
+  if (keepCtxMs > 0) {
+    // 上传成功收尾后短暂保留 ctx：助手网络重试的重复上传应命中 409（已导入），
+    // 而不是 404「任务不存在」。定时器到点再清理。
+    setTimeout(() => { TAX_FETCHES.delete(ctx.taskId); }, keepCtxMs).unref();
+  } else {
+    TAX_FETCHES.delete(ctx.taskId);
+  }
+  const t = ctx.taskState;
+  t.running = false;
+  t.current = null;
+  t.finishedAt = new Date().toISOString();
+  t.done = 1;
+  if (ok) t.ok = 1; else { t.fail = 1; t.error = error || null; }
+  taskLog(t, ok ? '■ 税务局发票自动拉取+导入流程结束' : `■ 税务局发票拉取失败：${String(error || '未知原因')}`);
+  try { ctx.resolve && ctx.resolve(); } catch (e) { /* 忽略 */ }
+}
+
+/** 下发一次「税务局发票自动拉取」任务并等待助手完成（含用户手动登录与文件回传）。 */
+async function doTaxFetch(userId) {
+  const taskState = taskFor(userId);
+  if (taskState.running) throw new Error('已有任务在运行中，请等待完成或点「停止」');
+  if (!agentHub.isOnline(userId)) throw new Error('本机助手未连接：请先在本机启动「催收小助手」桌面程序并完成绑定');
+  const ver = agentHub.status(userId).agentVer || '';
+  if (ver && !verGte(ver, TAX_FETCH_MIN_AGENT))
+    throw new Error(`本机助手是 v${ver}，不支持自动拉取税务局发票：请升级到 v${TAX_FETCH_MIN_AGENT} 及以上`);
+
+  const range = await taxDateRange(userId);
+  Object.assign(taskState, {
+    running: true, channel: 'client', type: 'tax_fetch',
+    total: 1, done: 0, ok: 0, fail: 0, current: '税务局发票自动拉取',
+    startedAt: new Date().toISOString(), finishedAt: null, logs: [],
+  });
+  taskLog(taskState, `▶ 通过「本机助手」拉取税务局发票：开票日期 ${range.dateStart} ~ ${range.dateEnd}`
+    + (range.mode === 'incremental' ? `（库里最后一张 ${range.lastInvoiceDate}，已往前重叠 1 天）` : '（库里暂无发票，取最近 30 天）'));
+  taskLog(taskState, '· 助手将打开税务局窗口并停留，请在窗口里手动登录；登录后会按上面的日期自动查询并导出 Excel');
+  taskLog(taskState, '· 期间请勿关闭窗口；若页面要求短信/滑块验证，请手动完成后脚本会自动继续');
+
+  await new Promise((resolve) => {
+    const ctx = {
+      taskId: 'T' + Date.now().toString(36) + Math.floor(Math.random() * 1e4),
+      userId: Number(userId), taskState, finished: false, resolve, importStarted: false,
+      timer: setTimeout(() => {
+        taskLog(taskState, '⏱ 拉取超时（12 分钟未收到助手回执），已结束');
+        finishTaxFetch(ctx, false, '等待本机助手回执超时（可能未完成登录或页面验证）');
+      }, TAX_FETCH_TIMEOUT_MS),
+    };
+    TAX_FETCHES.set(ctx.taskId, ctx);
+    const ok = agentHub.send(userId, {
+      type: 'tax_fetch', taskId: ctx.taskId, dateStart: range.dateStart, dateEnd: range.dateEnd,
+    });
+    if (!ok) {
+      taskLog(taskState, '✗ 下发失败：本机助手通道已断开');
+      finishTaxFetch(ctx, false, '下发时通道已断开');
     }
   });
 }
@@ -4366,6 +4477,40 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true, import: { inserted: ins, skipped: r.orders && r.orders.skippedExisting, files: r.orders && r.orders.files } });
     }
 
+    // ── 本机助手回传「税务局导出的发票 Excel」（公开端点：设备令牌鉴权）──
+    //    与手动「导入发票」走同一个 importInvoiceUpload（销方匹配/去重/入库全复用）。
+    if (method === 'POST' && p === '/api/agent/upload-invoices') {
+      const dev = await resolveDeviceToken(req.headers['x-device-token']);
+      if (!dev) return sendJson(res, 401, { error: '设备令牌无效' });
+      const userId = dev.userId;
+      const ctx = TAX_FETCHES.get(String(url.searchParams.get('taskId') || ''));
+      if (!ctx || ctx.userId !== userId) return sendJson(res, 404, { error: '拉取任务不存在或已结束' });
+      if (ctx.importStarted) return sendJson(res, 409, { error: '该任务已在导入中，请勿重复上传' });
+      const raw = await readRawBody(req, 80e6);
+      if (!raw || !raw.length) return sendJson(res, 400, { error: '文件内容为空或超过大小限制（80MB）' });
+      const origName = String(url.searchParams.get('name') || '税务局导出.xlsx')
+        .replace(/[\\/:*?"<>|\r\n]/g, '_').slice(-80);
+      const dir = tenancy.invoiceDirFor(userId);
+      fs.mkdirSync(dir, { recursive: true });
+      const fname = '税务局自动导出_' + new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '') + '_' + origName;
+      const filePath = path.join(dir, fname);
+      fs.writeFileSync(filePath, raw);
+      ctx.importStarted = true;
+      taskLog(ctx.taskState, `· 已收到发票文件「${fname}」（${Math.round(raw.length / 1024)} KB），开始解析入库（与「导入发票」同一套逻辑）`);
+      let r;
+      try { r = await importInvoiceUpload(userId, filePath, fname); }
+      catch (e) {
+        taskLog(ctx.taskState, '✗ 发票解析入库失败: ' + e.message);
+        finishTaxFetch(ctx, false, '发票解析入库失败: ' + e.message);
+        return sendJson(res, 500, { error: String(e.message || e) });
+      }
+      taskLog(ctx.taskState, `✓ 发票导入完成：新写入 ${r.inserted != null ? r.inserted : '?'} 张，更新 ${r.updated != null ? r.updated : '?'} 张`);
+      // 上传即入库完成 = 任务成功收尾（助手端只在失败时发 tax_done）；保留 ctx 60s
+      // 让助手网络重试的重复上传返回 409「已在导入中」而非 404「任务不存在」。
+      finishTaxFetch(ctx, true, null, 60 * 1000);
+      return sendJson(res, 200, { ok: true, import: { inserted: r.inserted, updated: r.updated, totalRows: r.totalRows } });
+    }
+
     // ── 已废弃（2026-10-14）：浏览器扩展包下载下线，统一迁移到桌面助手 ──
     if (method === 'GET' && p === '/api/agent/extension-download') {
       return sendJson(res, 410, {
@@ -5236,6 +5381,22 @@ const server = http.createServer(async (req, res) => {
       try { await doExportOrders(tenantId, { dateStart, dateEnd }); }
       catch (e) { return sendJson(res, 400, { error: e.message }); }
       return sendJson(res, 200, { ok: true });
+    }
+
+    // 税务局发票自动拉取：日期由服务器按「最后一张发票往前重叠 1 天 ~ 今天」自动推算，
+    //  下发 tax_fetch 给本机助手（用户手动登录 + 脚本查询导出 + 回传），阻塞到流程结束。
+    if (method === 'POST' && p === '/api/agent/tax-fetch') {
+      writeGuard();
+      try {
+        const preview = await taxDateRange(tenantId);
+        await doTaxFetch(tenantId);
+        return sendJson(res, 200, { ok: true, dateStart: preview.dateStart, dateEnd: preview.dateEnd });
+      } catch (e) { return sendJson(res, 400, { error: e.message }); }
+    }
+    // 预览将要拉取的日期范围（不触发任务，供按钮旁提示用）
+    if (method === 'GET' && p === '/api/agent/tax-fetch/preview') {
+      try { return sendJson(res, 200, await taxDateRange(tenantId)); }
+      catch (e) { return sendJson(res, 400, { error: e.message }); }
     }
 
     if (method === 'GET' && p === '/api/import-log') {
@@ -8970,6 +9131,37 @@ const server = http.createServer(async (req, res) => {
         );
         await logOp(user, 'admin.unbind.platform', { targetUserId: id, platform });
         return sendJson(res, 200, { ok: true, id, platform });
+      }
+      // 平台绑定「清空」（2026-12-11）：超管专用。和普通解绑的区别——这里会**同时删除该用户在
+      //   该平台的全部订单数据**，用于用户换号后从头重绑（拼多多→pdd_order，1688→invoice_order）。
+      //   只删订单主表，发票表/催收与申请日志一律保留（方案确认：只删订单表）。不可逆，前端二次确认。
+      if (method === 'POST' && p === '/api/admin/platform-binding/reset') {
+        const b = await readBody(req);
+        const id = Number(b.id);
+        const platform = String(b.platform || '').toLowerCase();
+        if (!id) return sendJson(res, 400, { ok: false, error: '缺少用户 ID' });
+        if (platform !== 'ali' && platform !== 'pdd') {
+          return sendJson(res, 400, { ok: false, error: 'platform 必须是 ali / pdd' });
+        }
+        const rows = await db.query('SELECT id, username, role FROM app_user WHERE id=?', [id]);
+        if (!rows.length) return sendJson(res, 404, { ok: false, error: '用户不存在' });
+        if (rows[0].username === 'admin') return sendJson(res, 400, { ok: false, error: '内置超级管理员不能被清空' });
+        const isAli = platform === 'ali';
+        const table = isAli ? 'invoice_order' : 'pdd_order';
+        const cols = isAli ? ['ali_bound_unb', 'ali_bound_login'] : ['pdd_bound_uid', 'pdd_bound_name'];
+        // 先数一遍：弹窗要显示「将删除 N 条」，让用户看清影响面
+        const [cnt] = await db.query(`SELECT COUNT(*) n FROM \`${table}\` WHERE user_id=?`, [id]);
+        const count = Number(cnt && cnt.n) || 0;
+        const del = await db.exec(`DELETE FROM \`${table}\` WHERE user_id=?`, [id]);
+        await db.query(
+          `UPDATE app_user SET ${cols.map((c) => `\`${c}\`=NULL`).join(', ')} WHERE id=?`,
+          [id]
+        );
+        const deleted = del.affectedRows || 0;
+        await logOp(user, 'admin.reset.platform', {
+          targetUserId: id, username: rows[0].username, platform, deleted, count,
+        });
+        return sendJson(res, 200, { ok: true, id, platform, deleted, count, table });
       }
       if (method === 'POST' && p === '/api/admin/users/create') {
         return sendJson(res, 200, await createUser(await readBody(req), user));

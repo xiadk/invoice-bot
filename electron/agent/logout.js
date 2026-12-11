@@ -25,6 +25,7 @@ const TARGETS = {
   1688: { partition: 'persist:1688', label: '1688' },
   sdc: { partition: 'persist:sdc', label: '闪电帮帮' },
   jd: { partition: 'persist:jd', label: '京东万商' },
+  tax: { partition: 'persist:tax', label: '电子税务局' },
 };
 
 /** 把各种写法归一成 pdd / qnh / 1688 / sdc / jd；不认识返回 '' */
@@ -35,6 +36,7 @@ function normalizeTarget(target) {
   if (k === '1688' || k === 'ali' || k === 'alibaba') return '1688';
   if (k === 'sdc' || k === 'shandiancang' || k === '闪电帮帮' || k === '闪电帮') return 'sdc';
   if (k === 'jd' || k === '京东' || k === '京东万商' || k === '万商' || k === 'b.jd.com') return 'jd';
+  if (k === 'tax' || k === 'etax' || k === '税务局' || k === '电子税务局' || k === 'chinatax') return 'tax';
   return '';
 }
 

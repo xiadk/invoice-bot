@@ -205,6 +205,7 @@ class AgentClient extends EventEmitter {
     if (m.type === 'ready') { clearTimeout(this._helloTimer); this._setReady(true); this.emit('ready', m); return; }
     if (m.type === 'send_batch') { this._runBatch(m).catch((e) => this.log('批次异常: ' + e.message)); return; }
     if (m.type === 'export_orders') { this._runExport(m).catch((e) => this.log('订单导出异常: ' + e.message)); return; }
+    if (m.type === 'tax_fetch') { this._runTaxFetch(m).catch((e) => this.log('税务局发票拉取异常: ' + e.message)); return; }
     if (m.type === 'qnh_login') { this._runQnhLogin(m).catch((e) => this.log('牵牛花登录异常: ' + e.message)); return; }
     if (m.type === 'qnh_fetch') { this._runQnhFetch(m).catch((e) => this.log('牵牛花页内请求异常: ' + e.message)); return; }
     if (m.type === 'jd_login') { this._runJdLogin(m).catch((e) => this.log('京东万商登录异常: ' + e.message)); return; }
@@ -282,6 +283,9 @@ class AgentClient extends EventEmitter {
 
   /** 注册「导出1688订单」处理器（main.js 注入 order-export 模块） */
   setExportHandler(fn) { this._exportHandler = fn; }
+
+  /** 注册「税务局发票拉取」处理器（main.js 注入 tax-invoice 模块） */
+  setTaxFetchHandler(fn) { this._taxFetchHandler = fn; }
 
   /** 注册「登录牵牛花」处理器（main.js 注入 qnh-login 模块） */
   setQnhLoginHandler(fn) { this._qnhLoginHandler = fn; }
@@ -1021,6 +1025,34 @@ class AgentClient extends EventEmitter {
       }
     } catch (e) {
       this.send({ type: 'export_done', taskId: m.taskId, ok: false, error: e.message || String(e) });
+    } finally {
+      this.sending = false;
+      this.stopFlag = false;
+      this._emitState();
+    }
+  }
+
+  /** 执行「税务局发票自动拉取」：与 _runExport 同构（独占 + 可停止 + tax_log/tax_done 回执） */
+  async _runTaxFetch(m) {
+    if (this.sending) {
+      this.send({ type: 'tax_done', taskId: m.taskId, ok: false, error: '正在执行其它任务，请等完成后再拉取发票' });
+      return;
+    }
+    this.sending = true;
+    this.stopFlag = false;
+    this._emitState();
+    const api = {
+      log: (text) => this.send({ type: 'tax_log', taskId: m.taskId, text: String(text == null ? '' : text).slice(0, 300) }),
+      isStopped: () => this.stopFlag,
+    };
+    try {
+      if (typeof this._taxFetchHandler === 'function') {
+        await this._taxFetchHandler(m, api);
+      } else {
+        throw new Error('助手版本过旧，不支持自动拉取税务局发票，请重新下载安装助手');
+      }
+    } catch (e) {
+      this.send({ type: 'tax_done', taskId: m.taskId, ok: false, error: e.message || String(e) });
     } finally {
       this.sending = false;
       this.stopFlag = false;
