@@ -786,8 +786,13 @@ async function importInvoiceUpload(userId, filePath, displayName) {
   let inserted = 0, updated = 0;
   for (const inv of rows) { if (existingHash.has(inv.row_hash)) updated++; else inserted++; }
 
-  // 4) upsert（冲突按 user_id+row_hash 更新全部数据列）
-  const updateFields = INVOICE_FIELDS.filter((f) => !['user_id', 'row_hash'].includes(f));
+  // 4) upsert（冲突按 user_id+row_hash 更新；归属字段不参与更新，防止跨月覆盖）
+  //    ⚠ row_hash 不含开票日期，税务局「全量查询导出」常把历史月份发票带进新文件。
+  //    若让 source_file / invoice_date 参与更新，同一张票再次出现时会被「搬」到新月份，
+  //    看板按月/按来源统计就表现为「旧月份发票变少」。故这些归属字段保留首次入库值，
+  //    只更新金额/税额/状态等业务字段。
+  const PRESERVE_ON_UPDATE = ['user_id', 'row_hash', 'source_file', 'invoice_date', 'created_at'];
+  const updateFields = INVOICE_FIELDS.filter((f) => !PRESERVE_ON_UPDATE.includes(f));
   await bulkUpsert('issued_invoice', INVOICE_FIELDS, rows, updateFields);
 
   // 5) 映射回填：自动匹配/人工维护的映射同步到已有发票行
