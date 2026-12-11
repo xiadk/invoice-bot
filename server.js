@@ -1693,6 +1693,7 @@ const OP_ACTIONS = {
   'ali.login': (d) => `登录1688${d.ok === false ? '（失败）' : '（成功）'}${d.reason === 'binding' ? '：换账号被拒（平台绑定）' : ''}`,
   'import.order.reject': (d) => `导入1688订单被拒（平台绑定）：${d.message || '账号不一致'}（文件：${d.file || ''}）`,
   'admin.unbind.platform': (d) => `解绑了账号 #${d.targetUserId || ''} 的${d.platform === 'ali' ? '1688' : d.platform === 'pdd' ? '拼多多' : '全部平台'}绑定`,
+  'admin.reset.platform': (d) => `清空了账号 #${d.targetUserId || ''}（${d.username || ''}）的${d.platform === 'ali' ? '1688' : d.platform === 'pdd' ? '拼多多' : ''}绑定及 ${d.deleted || 0} 条订单数据（不可恢复）`,
   'query.filter': (d) => `根据催收状态为「${d.collect}」、开票状态为「${d.invoice}」、搜索内容为「${d.keyword}」查询`,
   'view.day.orders': (d) => `点击了 ${d.date} 的支付订单总金额进行查看`,
   'view.day.invoices': (d) => `点击了 ${d.date} 的每日已开票金额进行查看`,
@@ -9130,6 +9131,37 @@ const server = http.createServer(async (req, res) => {
         );
         await logOp(user, 'admin.unbind.platform', { targetUserId: id, platform });
         return sendJson(res, 200, { ok: true, id, platform });
+      }
+      // 平台绑定「清空」（2026-12-11）：超管专用。和普通解绑的区别——这里会**同时删除该用户在
+      //   该平台的全部订单数据**，用于用户换号后从头重绑（拼多多→pdd_order，1688→invoice_order）。
+      //   只删订单主表，发票表/催收与申请日志一律保留（方案确认：只删订单表）。不可逆，前端二次确认。
+      if (method === 'POST' && p === '/api/admin/platform-binding/reset') {
+        const b = await readBody(req);
+        const id = Number(b.id);
+        const platform = String(b.platform || '').toLowerCase();
+        if (!id) return sendJson(res, 400, { ok: false, error: '缺少用户 ID' });
+        if (platform !== 'ali' && platform !== 'pdd') {
+          return sendJson(res, 400, { ok: false, error: 'platform 必须是 ali / pdd' });
+        }
+        const rows = await db.query('SELECT id, username, role FROM app_user WHERE id=?', [id]);
+        if (!rows.length) return sendJson(res, 404, { ok: false, error: '用户不存在' });
+        if (rows[0].username === 'admin') return sendJson(res, 400, { ok: false, error: '内置超级管理员不能被清空' });
+        const isAli = platform === 'ali';
+        const table = isAli ? 'invoice_order' : 'pdd_order';
+        const cols = isAli ? ['ali_bound_unb', 'ali_bound_login'] : ['pdd_bound_uid', 'pdd_bound_name'];
+        // 先数一遍：弹窗要显示「将删除 N 条」，让用户看清影响面
+        const [cnt] = await db.query(`SELECT COUNT(*) n FROM \`${table}\` WHERE user_id=?`, [id]);
+        const count = Number(cnt && cnt.n) || 0;
+        const del = await db.exec(`DELETE FROM \`${table}\` WHERE user_id=?`, [id]);
+        await db.query(
+          `UPDATE app_user SET ${cols.map((c) => `\`${c}\`=NULL`).join(', ')} WHERE id=?`,
+          [id]
+        );
+        const deleted = del.affectedRows || 0;
+        await logOp(user, 'admin.reset.platform', {
+          targetUserId: id, username: rows[0].username, platform, deleted, count,
+        });
+        return sendJson(res, 200, { ok: true, id, platform, deleted, count, table });
       }
       if (method === 'POST' && p === '/api/admin/users/create') {
         return sendJson(res, 200, await createUser(await readBody(req), user));

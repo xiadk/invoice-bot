@@ -2806,6 +2806,14 @@
                       <el-dropdown-item divided command="all">解绑全部</el-dropdown-item>
                     </el-dropdown-menu>
                   </el-dropdown>
+                  <!-- 清空绑定（2026-12-11）：解绑 + 删该平台全部订单，供换号重绑。危险操作，红色标注 -->
+                  <el-dropdown trigger="click" @command="cmd => resetPlatform(p.row, cmd)">
+                    <el-button size="mini" type="danger" plain>清空绑定<i class="el-icon-arrow-down el-icon--right"></i></el-button>
+                    <el-dropdown-menu slot="dropdown">
+                      <el-dropdown-item command="ali">清空 1688（删全部1688订单）</el-dropdown-item>
+                      <el-dropdown-item command="pdd">清空 拼多多（删全部拼多多订单）</el-dropdown-item>
+                    </el-dropdown-menu>
+                  </el-dropdown>
                   <el-button v-if="p.row.username !== 'admin' && p.row.status === 'active'" size="mini" type="danger" plain @click="toggleStatus(p.row, 'disabled')">禁用</el-button>
                   <el-button v-if="p.row.username !== 'admin' && p.row.status !== 'active'" size="mini" @click="toggleStatus(p.row, 'active')">启用</el-button>
                   <el-button v-if="p.row.username !== 'admin'" size="mini" type="danger" plain @click="deleteUserRow(p.row)">删除</el-button>
@@ -10779,6 +10787,23 @@ const vm = new Vue({
       const d = await this.api('/api/admin/platform-binding/unbind', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: u.id, platform }) });
       if (d.error) this.$message.error('解绑失败: ' + d.error);
       else { this.$message.success('已解绑' + label); this.loadUsers(); }
+    },
+    // 清空绑定（2026-12-11）：解绑 + 删除该平台全部订单数据，供用户换号重绑。不可逆。
+    async resetPlatform(u, platform) {
+      const label = platform === 'ali' ? '1688' : '拼多多';
+      try {
+        await this.$confirm(
+          `⚠️ 此操作不可恢复！\n\n确认要清空「${u.username}」的 ${label} 绑定吗？\n\n` +
+          `将同时执行：\n` +
+          `1. 删除该用户已导入/拉取的全部 ${label} 订单数据；\n` +
+          `2. 解除 ${label} 账号绑定，之后可重新绑定新账号。\n\n` +
+          `订单删除后无法找回，请务必确认。`,
+          `清空 ${label} 绑定`, { type: 'warning', confirmButtonText: '确认清空', cancelButtonText: '取消' }
+        );
+      } catch (e) { return; }
+      const d = await this.api('/api/admin/platform-binding/reset', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: u.id, platform }) });
+      if (d.error) this.$message.error('清空失败: ' + d.error);
+      else { this.$message.success(`已清空 ${label} 绑定，删除 ${d.deleted} 条订单`); this.loadUsers(); }
     },
     async toggleStatus(u, status) {
       const tip = status === 'disabled' ? `确认禁用「${u.username}」？禁用后该账号无法登录，已登录的会话立即失效。` : `确认启用「${u.username}」？`;
