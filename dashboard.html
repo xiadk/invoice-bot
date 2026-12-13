@@ -2788,6 +2788,14 @@
                   <el-tag size="mini" :type="p.row.pddBoundUid ? 'success' : 'info'">拼多多</el-tag>
                   <span class="loginid">{{ p.row.pddBoundName || p.row.pddBoundUid || '未绑定' }}</span>
                 </div>
+                <!-- 平台绑定限制开关（2026-12-13）：超管逐用户控制，一个开关管两个平台 -->
+                <div style="font-size:12px;line-height:20px;margin-top:2px;border-top:1px dashed #e4e7ed;padding-top:2px">
+                  <el-switch v-model="p.row.platformBindEnforce" active-text="限制" inactive-text="不限制"
+                    @change="v => toggleBindEnforce(p.row, v)"></el-switch>
+                  <el-tooltip content="限制=单账号锁定、混账号数据拒收；不限制=可登录/导入/拉取不同平台账号的数据（已绑定账号保留，仅暂停校验）" placement="top">
+                    <i class="el-icon-question" style="color:#909399;margin-left:2px"></i>
+                  </el-tooltip>
+                </div>
               </template>
             </el-table-column>
             <el-table-column label="操作" width="350">
@@ -10787,6 +10795,18 @@ const vm = new Vue({
       const d = await this.api('/api/admin/platform-binding/unbind', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: u.id, platform }) });
       if (d.error) this.$message.error('解绑失败: ' + d.error);
       else { this.$message.success('已解绑' + label); this.loadUsers(); }
+    },
+    // 平台绑定限制开关（2026-12-13）：一个开关同时管 1688 + 拼多多；仅暂停校验，不删绑定字段
+    async toggleBindEnforce(u, enabled) {
+      const old = !!u.platformBindEnforce;
+      const tip = enabled
+        ? `确认开启「${u.username}」的平台绑定限制？\n\n开启后：单账号锁定，换号登录或导入/拉取不同平台账号的数据会被拒收。`
+        : `确认关闭「${u.username}」的平台绑定限制？\n\n关闭后：可登录/导入/拉取不同平台账号的数据（已绑定账号会保留，仅暂停校验，不删除任何数据）。`;
+      try { await this.$confirm(tip, enabled ? '开启绑定限制' : '关闭绑定限制', { type: 'warning' }); }
+      catch (e) { u.platformBindEnforce = old; return; }
+      const d = await this.api('/api/admin/platform-binding/enforce', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: u.id, enabled }) });
+      if (d.error) { u.platformBindEnforce = old; this.$message.error('设置失败: ' + d.error); }
+      else this.$message.success(enabled ? '已开启平台绑定限制' : '已关闭平台绑定限制');
     },
     // 清空绑定（2026-12-11）：解绑 + 删除该平台全部订单数据，供用户换号重绑。不可逆。
     async resetPlatform(u, platform) {

@@ -51,6 +51,7 @@ CREATE TABLE IF NOT EXISTS `app_user` (
   `ali_bound_login`      VARCHAR(128)  DEFAULT NULL            COMMENT '绑定的1688会员名(buyer_login)，首次拉取/导入时学习锁定',
   `pdd_bound_uid`        VARCHAR(64)   DEFAULT NULL            COMMENT '绑定的拼多多账号ID(pdduid)，首次登录锁定，换号拒收（NULL=未绑定）',
   `pdd_bound_name`       VARCHAR(128)  DEFAULT NULL            COMMENT '绑定的拼多多账号名(展示用)',
+  `platform_bind_enforce` TINYINT(1)   NOT NULL DEFAULT 1      COMMENT '是否启用平台绑定限制（1=启用：单账号锁定+混账号拒收，默认；0=关闭：跳过全部绑定校验）',
   `qht_token`            VARCHAR(128)  DEFAULT NULL            COMMENT '齐货通接口登录态 x-token（用户自行粘贴，过期需重贴）',
   `qht_x_user`           VARCHAR(64)   DEFAULT NULL            COMMENT '齐货通接口登录态 x-user（一般是登录手机号）',
   `product_enabled`      TINYINT(1)    NOT NULL DEFAULT 0      COMMENT '是否允许查看商品列表页（含补货/齐货通；1=开启，超级管理员始终可见）',

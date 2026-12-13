@@ -829,6 +829,14 @@ async function migrate(conn, dbName) {
       "COMMENT '是否允许使用「商品同步」（从牵牛花拉商品；1=开启，超级管理员始终可见）'"
     );
   }
+  // ── 平台绑定限制开关（2026-12-13）：默认 1=启用，存量用户行为不变；超管可逐用户关闭以放行多账号数据。
+  //    关闭只暂停校验（不删绑定字段），重新打开后仍按已绑定账号校验。
+  if (!(await colExists('app_user', 'platform_bind_enforce'))) {
+    await q(
+      'ALTER TABLE `app_user` ADD COLUMN `platform_bind_enforce` TINYINT(1) NOT NULL DEFAULT 1 ' +
+      "COMMENT '是否启用平台绑定限制（1=启用：单账号锁定+混账号拒收，默认；0=关闭：跳过全部绑定校验）' AFTER `pdd_bound_name`"
+    );
+  }
   // ── 使用期限（v0.2.97）：新建用户默认 1 个月，到期后禁止登录、任何接口都不放行
   //    NULL = 永久有效。存量账号升级时一律为 NULL（永久），避免上线瞬间把现有客户踢下线。
   if (!(await colExists('app_user', 'expires_at'))) {
