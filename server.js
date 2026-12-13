@@ -427,7 +427,13 @@ const _signupCooldown = new Map(); // phone -> 上次提交时间戳(ms)，同�
 //   存量账号四列均为 NULL = 未绑定，首次触发时学习锁定；历史数据一律不动。
 //   解绑只由超管执行（清四列），解绑后下次登录/导入重新学习。
 // ─────────────────────────────────────────────────────────────────────────
-const BIND_COLS = 'ali_bound_unb, ali_bound_login, pdd_bound_uid, pdd_bound_name';
+const BIND_COLS = 'ali_bound_unb, ali_bound_login, pdd_bound_uid, pdd_bound_name, platform_bind_enforce';
+
+// 平台绑定限制是否启用（2026-12-13）：默认启用，兼容未加列的库（undefined 视为启用）。
+// 关闭时所有绑定校验函数直接放行，且不再写入/学习绑定字段。
+function bindEnforced(b) {
+  return !b || b.platform_bind_enforce == null || Number(b.platform_bind_enforce) !== 0;
+}
 
 /** 读一个账号的绑定状态（无账号返回 null） */
 async function getBinding(uid) {
@@ -456,6 +462,7 @@ async function bindAliLogin(uid, unb, accountName) {
   if (!unb) return { ok: true, skipped: true };
   const b = await getBinding(uid);
   if (!b) return { ok: false, message: '账号不存在，无法校验平台绑定' };
+  if (!bindEnforced(b)) return { ok: true, skipped: true, enforceOff: true };  // 限制已关闭：不校验、不锁定
   if (b.ali_bound_unb && String(b.ali_bound_unb) !== unb) {
     return {
       ok: false, field: 'ali', already: b.ali_bound_unb,
@@ -492,6 +499,7 @@ async function checkAliDataBinding(uid, logins, learn = true) {
   if (!list.length) return { ok: true, skipped: true };
   const b = await getBinding(uid);
   if (!b) return { ok: false, message: '账号不存在，无法校验平台绑定' };
+  if (!bindEnforced(b)) return { ok: true, skipped: true, enforceOff: true };  // 限制已关闭：不校验、不学习锁定
   if (!b.ali_bound_login) {
     if (!learn) return { ok: true, skipped: true };   // 拉取：未锁定就先不拦
     if (list.length > 1) {
@@ -519,6 +527,7 @@ async function bindPddLogin(uid, pdduid, accountName) {
   if (!pdduid) return { ok: true, skipped: true };
   const b = await getBinding(uid);
   if (!b) return { ok: false, message: '账号不存在，无法校验平台绑定' };
+  if (!bindEnforced(b)) return { ok: true, skipped: true, enforceOff: true };  // 限制已关闭：不校验、不锁定
   if (b.pdd_bound_uid && String(b.pdd_bound_uid) !== pdduid) {
     return {
       ok: false, field: 'pdd', already: b.pdd_bound_uid,
@@ -1694,6 +1703,7 @@ const OP_ACTIONS = {
   'import.order.reject': (d) => `导入1688订单被拒（平台绑定）：${d.message || '账号不一致'}（文件：${d.file || ''}）`,
   'admin.unbind.platform': (d) => `解绑了账号 #${d.targetUserId || ''} 的${d.platform === 'ali' ? '1688' : d.platform === 'pdd' ? '拼多多' : '全部平台'}绑定`,
   'admin.reset.platform': (d) => `清空了账号 #${d.targetUserId || ''}（${d.username || ''}）的${d.platform === 'ali' ? '1688' : d.platform === 'pdd' ? '拼多多' : ''}绑定及 ${d.deleted || 0} 条订单数据（不可恢复）`,
+  'admin.bind.enforce': (d) => `${d.enabled ? '开启' : '关闭'}了账号 #${d.targetUserId || ''}（${d.username || ''}）的平台绑定限制`,
   'query.filter': (d) => `根据催收状态为「${d.collect}」、开票状态为「${d.invoice}」、搜索内容为「${d.keyword}」查询`,
   'view.day.orders': (d) => `点击了 ${d.date} 的支付订单总金额进行查看`,
   'view.day.invoices': (d) => `点击了 ${d.date} 的每日已开票金额进行查看`,
@@ -3950,7 +3960,7 @@ async function listUsers() {
            u.replenish_enabled, u.price_enabled, u.after_sale_enabled, u.brand_id, b.name AS brand_name,
            u.supplier_enabled, u.waybill_enabled, u.replenish_order_enabled, u.staff_enabled,
            u.slowmove_enabled, u.product_sync_enabled,
-           u.ali_bound_unb, u.ali_bound_login, u.pdd_bound_uid, u.pdd_bound_name,
+           u.ali_bound_unb, u.ali_bound_login, u.pdd_bound_uid, u.pdd_bound_name, u.platform_bind_enforce,
            u.owner_id, ow.username AS owner_username, ${EXPIRY_COLS},
            (SELECT COUNT(*) FROM invoice_order o WHERE o.user_id = u.id)              AS order_count,
            (SELECT COUNT(DISTINCT o.seller_company) FROM invoice_order o WHERE o.user_id = u.id) AS company_count,
@@ -3991,6 +4001,8 @@ async function listUsers() {
     // 平台账号绑定（2026-12-02）：一个账号只绑一个 1688 + 一个拼多多，超管可解绑
     aliBoundUnb: u.ali_bound_unb || '', aliBoundLogin: u.ali_bound_login || '',
     pddBoundUid: u.pdd_bound_uid || '', pddBoundName: u.pdd_bound_name || '',
+    // 平台绑定限制开关（2026-12-13）：默认启用，兼容未加列的库
+    platformBindEnforce: u.platform_bind_enforce == null ? true : Number(u.platform_bind_enforce) !== 0,
     // 员工管理（v0.3.13）：超管恒为 true（走用户管理），主体账号按列开关
     staffEnabled: u.role === 'admin' ? true : !!Number(u.staff_enabled),
     // 员工号标记（v0.2.104）：ownerId 非空表示数据归属主体账号，自己名下没有业务数据
@@ -9131,6 +9143,19 @@ const server = http.createServer(async (req, res) => {
         );
         await logOp(user, 'admin.unbind.platform', { targetUserId: id, platform });
         return sendJson(res, 200, { ok: true, id, platform });
+      }
+      // 平台绑定限制开关（2026-12-13）：超管逐用户开/关。一个开关同时管 1688 + 拼多多。
+      //   开启（默认）= 单账号锁定 + 混账号拒收；关闭 = 跳过全部绑定校验（保留已绑定字段，只暂停校验）。
+      if (method === 'POST' && p === '/api/admin/platform-binding/enforce') {
+        const b = await readBody(req);
+        const id = Number(b.id);
+        if (!id) return sendJson(res, 400, { ok: false, error: '缺少用户 ID' });
+        const enabled = !!b.enabled;
+        const rows = await db.query('SELECT id, username FROM app_user WHERE id=?', [id]);
+        if (!rows.length) return sendJson(res, 404, { ok: false, error: '用户不存在' });
+        await db.query('UPDATE app_user SET platform_bind_enforce=? WHERE id=?', [enabled ? 1 : 0, id]);
+        await logOp(user, 'admin.bind.enforce', { targetUserId: id, username: rows[0].username, enabled });
+        return sendJson(res, 200, { ok: true, id, enabled });
       }
       // 平台绑定「清空」（2026-12-11）：超管专用。和普通解绑的区别——这里会**同时删除该用户在
       //   该平台的全部订单数据**，用于用户换号后从头重绑（拼多多→pdd_order，1688→invoice_order）。
