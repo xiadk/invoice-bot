@@ -2453,30 +2453,37 @@ async function onAliLoginDone(uid, msg) {
 /**
  * 助手回报「批量申请发票」结果：逐条落 pdd_apply_log，并标记任务完成。
  */
-function onPddApplyDone(uid, msg) {
+async function onPddApplyDone(uid, msg) {
   const ctx = PDD_TASKS.get(String((msg && msg.taskId) || ''));
-  if (!ctx || ctx.kind !== 'apply' || ctx.userId !== Number(uid) || ctx.status !== 'pending') return;
+  if (!ctx || ctx.kind !== 'apply' || ctx.userId !== Number(uid) || ctx.status !== 'pending' || ctx.doneHandled) return;
+  ctx.doneHandled = true;   // 防止重复回执重复落日志；status 保持 pending 直到落库完成，期间进度照常接收
   const results = Array.isArray(msg.results) ? msg.results : [];
   ctx.results = results;
   ctx.okCount = Number(msg.okCount) || results.filter((r) => r.ok).length;
   ctx.failCount = Number(msg.failCount) || (results.length - ctx.okCount);
 
-  // 无论整体成败，先把每一条结果落库（不吞错：写失败只告警，不影响任务状态）
-  pdd.logApply(ctx.userId, results);
+  // 无论整体成败，先把每一条结果落库。
+  // ⚠ 必须 await 完再置 done：前端轮询到 done 会立即刷新列表，抢在 UPDATE 之前会看到旧的「待申请」。
+  //    落库异常只告警、不吞掉任务真实成败（申请本身已经提交成功）。
+  let dbWarn = false;
+  try {
+    await pdd.logApply(ctx.userId, results);
 
-  // 提交成功的订单打「已申请(8)」中间态：不可再勾选申请，等下次同步被真实状态覆盖
-  const okSns = results.filter((r) => r.ok).map((r) => r.order_sn);
-  if (okSns.length) {
-    pdd.markApplied(ctx.userId, okSns).then((n) => {
+    // 提交成功的订单打「已申请(8)」中间态：不可再勾选申请，等下次同步被真实状态覆盖
+    const okSns = results.filter((r) => r && r.ok && r.order_sn).map((r) => r.order_sn);
+    if (okSns.length) {
+      const n = await pdd.markApplied(ctx.userId, okSns);
       if (n) console.log(`[pdd] 已把 ${n} 单标记为「已申请」（user ${ctx.userId}）`);
-    });
-  }
-  // 提交失败的单 → 商家处理中(6) + 说明备注原因（2026-11-04 用户口径）：
-  // 申请失败说明商家在处理开票，转 6 后「催收消息」入口才出现
-  if (results.some((r) => r && !r.ok && r.order_sn)) {
-    pdd.markApplyFailed(ctx.userId, results).then((n) => {
+    }
+    // 提交失败的单 → 商家处理中(6) + 说明备注原因（2026-11-04 用户口径）：
+    // 申请失败说明商家在处理开票，转 6 后「催收消息」入口才出现
+    if (results.some((r) => r && !r.ok && r.order_sn)) {
+      const n = await pdd.markApplyFailed(ctx.userId, results);
       if (n) console.log(`[pdd] 已把 ${n} 单申请失败标记为「商家处理中」（user ${ctx.userId}）`);
-    });
+    }
+  } catch (e) {
+    dbWarn = true;
+    console.warn(`[pdd] 申请结果落库异常（user ${ctx.userId}，task ${msg.taskId || ''}）：` + ((e && e.message) || e));
   }
 
   if (!msg.ok && !results.length) {
@@ -2489,7 +2496,8 @@ function onPddApplyDone(uid, msg) {
   ctx.status = 'done';
   ctx.finishedAt = new Date();
   ctx.message = `申请提交完成：成功 ${ctx.okCount} 单、失败 ${ctx.failCount} 单`
-    + (msg.stopped ? '（中途停止）' : '');
+    + (msg.stopped ? '（中途停止）' : '')
+    + (dbWarn ? '（状态落库异常，请刷新列表后核对）' : '');
   logOp(Number(uid), 'pdd.apply', { ok: ctx.okCount > 0, okCount: ctx.okCount, failCount: ctx.failCount, tenantId: ctx.userId });
 }
 
@@ -3069,7 +3077,10 @@ function handleAgentMessage(uid, msg) {
   // ── 1688 取数（本机助手代拉）：分页回传 + 收尾 ──
   if (msg.type === 'ali_fetch_page') { onAliFetchPage(uid, msg); return; }
   if (msg.type === 'ali_fetch_done') { onAliFetchDone(uid, msg); return; }
-  if (msg.type === 'pdd_apply_done') { onPddApplyDone(uid, msg); return; }
+  if (msg.type === 'pdd_apply_done') {
+    onPddApplyDone(uid, msg).catch((e) => console.warn('[pdd] 申请回执处理异常：' + ((e && e.message) || e)));
+    return;
+  }
   if (msg.type === 'pdd_apply_progress') { onPddApplyProgress(uid, msg); return; }
   if (msg.type === 'pdd_send_done') { onPddSendDone(uid, msg); return; }
   if (msg.type === 'pdd_send_progress') { onPddApplyProgress(uid, msg); return; }
