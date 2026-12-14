@@ -4769,13 +4769,7 @@
                 <span v-else class="loginid">0</span>
               </template>
             </el-table-column>
-            <el-table-column label="进度 / 说明" min-width="180">
-              <template slot-scope="p">
-                <span v-if="p.row.note" style="color:#e6a23c">{{ p.row.note }}</span>
-                <span v-else-if="p.row.rejectReason" style="color:#e6a23c">{{ p.row.rejectReason }}</span>
-                <span v-else class="loginid">{{ p.row.invoiceTimeStr || '—' }}</span>
-              </template>
-            </el-table-column>
+            <!-- 「进度 / 说明」列按用户要求屏蔽（2026-12-14）：状态、备注已有各自展示，此列重复且易误读 -->
             <el-table-column label="抬头" width="180">
               <template slot-scope="p">{{ p.row.payerName || '—' }}</template>
             </el-table-column>
