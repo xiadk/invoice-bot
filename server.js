@@ -2227,7 +2227,19 @@ const qnhLoginSweeper = setInterval(() => {
   const now = Date.now();
   for (const [id, c] of QNH_LOGINS) if (now > c.expiresAt) QNH_LOGINS.delete(id);
   for (const [id, c] of PDD_LOGINS) if (now > c.expiresAt) PDD_LOGINS.delete(id);
-  for (const [id, c] of PDD_TASKS) if (now > c.expiresAt && c.status !== 'pending') PDD_TASKS.delete(id);
+  // 申请任务中途卡住 / 助手退出时不会再有 done 回执：pending 也要按过期时间收尾，
+  // 已由逐单 progress 落库的状态保持不变；前端轮询到 failed 后停止转圈。
+  for (const [id, c] of PDD_TASKS) {
+    if (c.status === 'pending' && c.kind === 'apply' && now > c.expiresAt) {
+      c.status = 'failed';
+      c.message = '申请任务超时：助手未完成后续提交，已成功提交的部分状态已保留，请刷新列表核对';
+      c.finishedAt = Date.now();
+      c.expiresAt = Date.now() + 5 * 60 * 1000;
+      logOp(c.userId, 'pdd.apply', { ok: false, tenantId: c.userId, reason: 'timeout' });
+      console.warn(`[pdd] 申请任务超时收尾（user ${c.userId}，task ${id}）`);
+    }
+    if (now > c.expiresAt && c.status !== 'pending') PDD_TASKS.delete(id);
+  }
   for (const [id, c] of SDC_LOGINS) if (now > c.expiresAt) SDC_LOGINS.delete(id);
   for (const [id, c] of SDC_TASKS) if (now > c.expiresAt && c.status !== 'pending') SDC_TASKS.delete(id);
   for (const [id, c] of JD_LOGINS) if (now > c.expiresAt) JD_LOGINS.delete(id);
@@ -2462,24 +2474,33 @@ async function onPddApplyDone(uid, msg) {
   ctx.okCount = Number(msg.okCount) || results.filter((r) => r.ok).length;
   ctx.failCount = Number(msg.failCount) || (results.length - ctx.okCount);
 
-  // 无论整体成败，先把每一条结果落库。
+  // 逐单 progress 已落库过的不再重复写：done 只补进度阶段漏掉的部分（如最后一批回执先到/进度未到）。
+  const handled = ctx.handledSns || (ctx.handledSns = new Set());
+  const rest = results.filter((r) => r && r.order_sn && !handled.has(String(r.order_sn).trim()));
+  for (const r of rest) handled.add(String(r.order_sn).trim());
+
+  // 等所有进度回执的落库链跑完，再补齐差集，避免后续 UPDATE 覆盖前面的结果
+  if (ctx.applyChain) await ctx.applyChain.catch(() => null);
+
   // ⚠ 必须 await 完再置 done：前端轮询到 done 会立即刷新列表，抢在 UPDATE 之前会看到旧的「待申请」。
   //    落库异常只告警、不吞掉任务真实成败（申请本身已经提交成功）。
-  let dbWarn = false;
+  let dbWarn = !!ctx.applyDbWarn;
   try {
-    await pdd.logApply(ctx.userId, results);
+    if (rest.length) {
+      await pdd.logApply(ctx.userId, rest);
 
-    // 提交成功的订单打「已申请(8)」中间态：不可再勾选申请，等下次同步被真实状态覆盖
-    const okSns = results.filter((r) => r && r.ok && r.order_sn).map((r) => r.order_sn);
-    if (okSns.length) {
-      const n = await pdd.markApplied(ctx.userId, okSns);
-      if (n) console.log(`[pdd] 已把 ${n} 单标记为「已申请」（user ${ctx.userId}）`);
-    }
-    // 提交失败的单 → 商家处理中(6) + 说明备注原因（2026-11-04 用户口径）：
-    // 申请失败说明商家在处理开票，转 6 后「催收消息」入口才出现
-    if (results.some((r) => r && !r.ok && r.order_sn)) {
-      const n = await pdd.markApplyFailed(ctx.userId, results);
-      if (n) console.log(`[pdd] 已把 ${n} 单申请失败标记为「商家处理中」（user ${ctx.userId}）`);
+      // 提交成功的订单打「已申请(8)」中间态：不可再勾选申请，等下次同步被真实状态覆盖
+      const okSns = rest.filter((r) => r && r.ok && r.order_sn).map((r) => r.order_sn);
+      if (okSns.length) {
+        const n = await pdd.markApplied(ctx.userId, okSns);
+        if (n) console.log(`[pdd] 已把 ${n} 单标记为「已申请」（user ${ctx.userId}）`);
+      }
+      // 提交失败的单 → 商家处理中(6) + 说明备注原因（2026-11-04 用户口径）：
+      // 申请失败说明商家在处理开票，转 6 后「催收消息」入口才出现
+      if (rest.some((r) => r && !r.ok && r.order_sn)) {
+        const n = await pdd.markApplyFailed(ctx.userId, rest);
+        if (n) console.log(`[pdd] 已把 ${n} 单申请失败标记为「商家处理中」（user ${ctx.userId}）`);
+      }
     }
   } catch (e) {
     dbWarn = true;
@@ -2532,6 +2553,37 @@ function onPddApplyProgress(uid, msg) {
   }
   console.log(`[pdd-${ctx.kind}] user=${uid} task=${ctx.taskId} [${idx}/${total}] ${msg.order_sn || ''} `
     + `${msg.ok ? 'OK' : 'FAIL ' + (msg.detail || '')}`);
+
+  // 申请任务：每单成败即时落库。中途卡住 / 助手退出时不会再有 done 回执，
+  // 只靠 done 落库会漏掉已提交成功的单；这里逐单写，done 时按单号补差集避免重复。
+  // send（催收）任务不改订单状态，仍沿用 done 时的原逻辑。
+  if (ctx.kind === 'apply' && msg.order_sn) {
+    const sn = String(msg.order_sn).trim();
+    const handled = ctx.handledSns || (ctx.handledSns = new Set());
+    if (sn && !handled.has(sn)) {
+      handled.add(sn);
+      const result = {
+        order_sn: sn,
+        ok: !!msg.ok,
+        detail: String(msg.detail || '').slice(0, 250),
+        resp: String(msg.resp || '').slice(0, 480),
+      };
+      // 串行化：避免多条进度并发落库、重复重建催收汇总
+      ctx.applyChain = (ctx.applyChain || Promise.resolve()).then(async () => {
+        try {
+          await pdd.logApply(ctx.userId, [result]);
+          if (result.ok) {
+            await pdd.markApplied(ctx.userId, [sn]);
+          } else {
+            await pdd.markApplyFailed(ctx.userId, [result]);
+          }
+        } catch (e) {
+          ctx.applyDbWarn = true;
+          console.warn(`[pdd] 逐单进度落库异常（user ${ctx.userId}，${sn}）：` + ((e && e.message) || e));
+        }
+      });
+    }
+  }
 }
 
 /**
