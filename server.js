@@ -2077,6 +2077,15 @@ const ALI_FETCH_MIN_AGENT = '0.3.51';
 const TAX_FETCH_MIN_AGENT = '0.3.53';
 const PDD_APPLY_TIMEOUT_MS = Number(process.env.PDD_APPLY_TIMEOUT_MS) || 10 * 60 * 1000;
 const PDD_APPLY_TTL_MS = PDD_APPLY_TIMEOUT_MS + 5 * 60 * 1000;
+// 批量申请按单量动态给任务保留时长：助手逐单真实提交（gapMs=3000 + 页面操作），
+// 249 单实际要 30 分钟以上；固定 15 分钟会把正常任务误判超时并丢弃后续进度。
+// 生产不设 PDD_APPLY_TTL_MS；该环境变量仅供隔离测试缩短 TTL 用。
+function pddApplyTtlMs(total) {
+  const override = Number(process.env.PDD_APPLY_TTL_MS) || 0;
+  if (override > 0) return override;
+  const n = Math.max(1, Number(total) || 1);
+  return Math.max(30 * 60 * 1000, n * 10 * 1000 * 2);
+}
 // 支持「申请发票」的最低助手版本
 const PDD_APPLY_MIN_AGENT = '0.2.21';   // 0.2.21 起：CDP 抓包判成败 + 页面就绪再点（修「等待结果超时」）
 // 支持「催商家开票」的最低助手版本（0.2.23 起才有 pdd_send 内核）
@@ -2232,9 +2241,12 @@ const qnhLoginSweeper = setInterval(() => {
   for (const [id, c] of PDD_TASKS) {
     if (c.status === 'pending' && c.kind === 'apply' && now > c.expiresAt) {
       c.status = 'failed';
+      c.timedOut = true;   // 标记曾超时：迟到的 done 只补落库，不把状态改回 done
       c.message = '申请任务超时：助手未完成后续提交，已成功提交的部分状态已保留，请刷新列表核对';
       c.finishedAt = Date.now();
-      c.expiresAt = Date.now() + 5 * 60 * 1000;
+      // 超时后仍保留一段时间接收晚到回执：助手可能仍在逐单提交，
+      // 已成功的单照常落库；但任务状态已 failed，前端不再转圈。
+      c.expiresAt = Date.now() + pddApplyTtlMs(c.total || 1);
       logOp(c.userId, 'pdd.apply', { ok: false, tenantId: c.userId, reason: 'timeout' });
       console.warn(`[pdd] 申请任务超时收尾（user ${c.userId}，task ${id}）`);
     }
@@ -2467,12 +2479,18 @@ async function onAliLoginDone(uid, msg) {
  */
 async function onPddApplyDone(uid, msg) {
   const ctx = PDD_TASKS.get(String((msg && msg.taskId) || ''));
-  if (!ctx || ctx.kind !== 'apply' || ctx.userId !== Number(uid) || ctx.status !== 'pending' || ctx.doneHandled) return;
+  // 超时任务（status=failed）的迟到 done 也要接：补落剩余单，但不再把状态改回 done
+  if (!ctx || ctx.kind !== 'apply' || ctx.userId !== Number(uid)
+    || (ctx.status !== 'pending' && ctx.status !== 'failed') || ctx.doneHandled) return;
   ctx.doneHandled = true;   // 防止重复回执重复落日志；status 保持 pending 直到落库完成，期间进度照常接收
   const results = Array.isArray(msg.results) ? msg.results : [];
   ctx.results = results;
-  ctx.okCount = Number(msg.okCount) || results.filter((r) => r.ok).length;
-  ctx.failCount = Number(msg.failCount) || (results.length - ctx.okCount);
+  // 计数优先取 done 上报；没上报时沿用 progress 逐单累加的结果，
+  // 避免超时后迟到的 done 不带统计把前端计数冲成 0。
+  const reportedOk = Number(msg.okCount) || 0;
+  const reportedFail = Number(msg.failCount) || 0;
+  ctx.okCount = reportedOk || Number(ctx.okCount) || results.filter((r) => r.ok).length;
+  ctx.failCount = reportedFail || Number(ctx.failCount) || Math.max(0, results.length - ctx.okCount);
 
   // 逐单 progress 已落库过的不再重复写：done 只补进度阶段漏掉的部分（如最后一批回执先到/进度未到）。
   const handled = ctx.handledSns || (ctx.handledSns = new Set());
@@ -2514,12 +2532,20 @@ async function onPddApplyDone(uid, msg) {
     logOp(Number(uid), 'pdd.apply', { ok: false, tenantId: ctx.userId, reason: ctx.message });
     return;
   }
-  ctx.status = 'done';
+  // 曾超时的任务：状态维持 failed（前端不再转圈），但补上真实计数供统计显示；
+  // 超时已记过一条失败操作日志，这里不再重复记。
+  if (!ctx.timedOut) {
+    ctx.status = 'done';
+    ctx.logOpDone = true;
+  }
   ctx.finishedAt = new Date();
   ctx.message = `申请提交完成：成功 ${ctx.okCount} 单、失败 ${ctx.failCount} 单`
+    + (ctx.timedOut ? '（任务曾超时，回执迟到，已完成部分已补落库）' : '')
     + (msg.stopped ? '（中途停止）' : '')
     + (dbWarn ? '（状态落库异常，请刷新列表后核对）' : '');
-  logOp(Number(uid), 'pdd.apply', { ok: ctx.okCount > 0, okCount: ctx.okCount, failCount: ctx.failCount, tenantId: ctx.userId });
+  if (ctx.logOpDone) {
+    logOp(Number(uid), 'pdd.apply', { ok: ctx.okCount > 0, okCount: ctx.okCount, failCount: ctx.failCount, tenantId: ctx.userId });
+  }
 }
 
 /**
@@ -2528,7 +2554,10 @@ async function onPddApplyDone(uid, msg) {
  */
 function onPddApplyProgress(uid, msg) {
   const ctx = PDD_TASKS.get(String((msg && msg.taskId) || ''));
-  if (!ctx || ctx.userId !== Number(uid) || ctx.status !== 'pending') return;
+  // 超时任务（status=failed）的迟到进度也要接：助手可能还在逐单提交，
+  // 已成功的单必须照常落库；只有正常结束的任务才拒绝迟到回执。
+  if (!ctx || ctx.userId !== Number(uid)
+    || (ctx.status !== 'pending' && !(ctx.kind === 'apply' && ctx.status === 'failed'))) return;
   const isSend = ctx.kind === 'send';
   const idx = Number(msg.index) || 0;
   const total = Number(msg.total) || ctx.total;
@@ -2562,6 +2591,9 @@ function onPddApplyProgress(uid, msg) {
     const handled = ctx.handledSns || (ctx.handledSns = new Set());
     if (sn && !handled.has(sn)) {
       handled.add(sn);
+      // 补回逐单计数：之前删掉累加导致任务失败时前端显示「成功 0 笔」
+      if (msg.ok) ctx.okCount = (Number(ctx.okCount) || 0) + 1;
+      else ctx.failCount = (Number(ctx.failCount) || 0) + 1;
       const result = {
         order_sn: sn,
         ok: !!msg.ok,
@@ -8455,7 +8487,7 @@ const server = http.createServer(async (req, res) => {
         const ctx = {
           taskId, kind: 'apply', userId: Number(pddUid), status: 'pending', message: '',
           total: orders.length, results: [], okCount: 0, failCount: 0,
-          createdAt: Date.now(), expiresAt: Date.now() + PDD_APPLY_TTL_MS,
+          createdAt: Date.now(), expiresAt: Date.now() + pddApplyTtlMs(orders.length),
         };
         const sent = agentHub.send(aUid, {
           type: 'pdd_apply',
