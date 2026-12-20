@@ -80,9 +80,14 @@
   var T = QS.get('t') || '';
   // k=after 是「商品售后」的上传链接（货单链接不带这个参数），只换文案，上传流程完全一样
   var KIND = QS.get('k') || '';
+  // k=scene 是「数据采集-场景列表」的上传链接：走场景专用端点，文案也换成场景照片。
+  var PUB_API = KIND === 'scene' ? '/api/pub/scene-upload' : '/api/pub/waybill-upload';
   if (KIND === 'after') {
     document.getElementById('h1').textContent = '上传售后凭证';
     document.getElementById('hint').textContent = '传完回到电脑上点「保存」即可，这些图会挂到这条售后记录上。';
+  } else if (KIND === 'scene') {
+    document.getElementById('h1').textContent = '上传场景照片';
+    document.getElementById('hint').textContent = '可以一次选多张照片，传完回到电脑上点「保存场景」即可。';
   }
   var MAXEDGE = 1600;          // 最长边压到这个尺寸（跟电脑端的售后凭证一致）
   var QUALITY = 0.85;
@@ -181,7 +186,7 @@
     }
     var r, d;
     try {
-      r = await fetch('/api/pub/waybill-upload?t=' + encodeURIComponent(T), {
+      r = await fetch(PUB_API + '?t=' + encodeURIComponent(T), {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ image: dataUrl }),
@@ -248,13 +253,14 @@
   async function boot() {
     if (!/^[0-9a-f]{32}$/.test(T)) return fail('链接不完整，请让电脑上重新生成二维码。');
     try {
-      var r = await fetch('/api/pub/waybill-upload?t=' + encodeURIComponent(T), { cache: 'no-store' });
+      var r = await fetch(PUB_API + '?t=' + encodeURIComponent(T), { cache: 'no-store' });
       var d = await r.json();
       if (!d || !d.ok) return fail((d && d.error) || '链接已失效，请让电脑上重新生成。');
       leftSec = Number(d.leftSec) || 0;
       count = Number(d.imgCount) || 0;
       max = Number(d.max) || 9;
-      sub.textContent = KIND === 'after' ? '传完回到电脑上点「保存」即可' : '传完回到电脑上点「保存货单」即可';
+      sub.textContent = KIND === 'scene' ? '传完回到电脑上点「保存场景」即可'
+        : (KIND === 'after' ? '传完回到电脑上点「保存」即可' : '传完回到电脑上点「保存货单」即可');
       sub.className = 'sub';
       main.hidden = false;
       renderClock();
@@ -270,7 +276,7 @@
   document.addEventListener('visibilitychange', async function () {
     if (document.visibilityState !== 'visible' || dead) return;
     try {
-      var r = await fetch('/api/pub/waybill-upload?t=' + encodeURIComponent(T), { cache: 'no-store' });
+      var r = await fetch(PUB_API + '?t=' + encodeURIComponent(T), { cache: 'no-store' });
       var d = await r.json();
       if (!d || !d.ok) return fail((d && d.error) || '链接已失效。');
       leftSec = Number(d.leftSec) || 0;
