@@ -396,6 +396,7 @@ const qagent = require('./lib/qnh-agent');
 const jagent = require('./lib/jd-agent');
 const qiniu = require('./lib/qiniu');
 const waybill = require('./lib/waybill');
+const scene = require('./lib/scene');
 const replenishOrder = require('./lib/replenish-order');
 const afterSales = require('./lib/product-after');
 const pdd = require('./lib/pdd');
@@ -887,6 +888,8 @@ function publicUser(u) {
     // 供应商管理 / 货单管理（v0.3.0，两个独立菜单，默认关闭）
     supplierEnabled: u.role === 'admin' ? true : !!Number(u.supplier_enabled),
     waybillEnabled: u.role === 'admin' ? true : !!Number(u.waybill_enabled),
+    // 数据采集-场景列表（2026-12-21，独立菜单，默认关闭；超管恒可见）
+    sceneEnabled: u.role === 'admin' ? true : !!Number(u.scene_enabled),
     // 补货单管理（v0.3.12，独立菜单，默认关闭；老板升级时按其货单管理权限对齐过）
     replenishOrderEnabled: u.role === 'admin' ? true : !!Number(u.replenish_order_enabled),
     // 平台取价权限（v0.2.95）：齐货通登录/重新取价、阿发Token/自动匹配/取价、选购加购
@@ -1150,6 +1153,7 @@ const MENU_PERMS = {
   after: { col: 'after_sale_enabled', label: '商品售后', field: 'afterSaleEnabled' },
   supplier: { col: 'supplier_enabled', label: '供应商管理', field: 'supplierEnabled' },
   waybill: { col: 'waybill_enabled', label: '货单管理', field: 'waybillEnabled' },
+  scene: { col: 'scene_enabled', label: '场景列表', field: 'sceneEnabled' },
   replenishOrder: { col: 'replenish_order_enabled', label: '补货单管理', field: 'replenishOrderEnabled' },
   // 1688比价（v0.3.43）：独立菜单权限，超管在「用户管理/员工管理」授权（与商品/补货解耦）
   price1688: { col: 'price1688_enabled', label: '1688比价', field: 'price1688Enabled' },
@@ -4088,6 +4092,7 @@ async function listUsers() {
     // 供应商管理 / 货单管理（v0.3.0）
     supplierEnabled: u.role === 'admin' ? true : !!Number(u.supplier_enabled),
     waybillEnabled: u.role === 'admin' ? true : !!Number(u.waybill_enabled),
+    sceneEnabled: u.role === 'admin' ? true : !!Number(u.scene_enabled),
     replenishOrderEnabled: u.role === 'admin' ? true : !!Number(u.replenish_order_enabled),
     price1688Enabled: u.role === 'admin' ? true : !!Number(u.price1688_enabled),
     // 滞销品列表 / 商品同步（2026-11-18，独立菜单权限）
@@ -4372,6 +4377,24 @@ const server = http.createServer(async (req, res) => {
       if (method === 'POST') {
         const body = await readBody(req, 9e6);   // 5MB 图片 base64 后约 6.7MB
         const out = await waybill.uploadImageToToken({
+          token: url.searchParams.get('t') || body.t,
+          dataUrl: body.image || body.imageBase64,
+          ip: String(req.headers['x-forwarded-for'] || '').split(',')[0].trim()
+            || (req.socket && req.socket.remoteAddress) || '',
+        });
+        return sendJson(res, out.ok ? 200 : 400, out);
+      }
+    }
+    // 数据采集-场景照片的手机上传（公开端点：token 即凭证，与货单同一套 m-upload.html）
+    if (p === '/api/pub/scene-upload') {
+      if (method === 'GET') {
+        const s = await scene.uploadSession(url.searchParams.get('t') || '');
+        if (!s.ok) return sendJson(res, 200, s);
+        return sendJson(res, 200, { ok: true, leftSec: s.leftSec, imgCount: s.imgCount, max: s.max });
+      }
+      if (method === 'POST') {
+        const body = await readBody(req, 9e6);
+        const out = await scene.uploadImageToToken({
           token: url.searchParams.get('t') || body.t,
           dataUrl: body.image || body.imageBase64,
           ip: String(req.headers['x-forwarded-for'] || '').split(',')[0].trim()
@@ -7204,6 +7227,116 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 404, { error: '未知的货单管理接口' });
     }
 
+    // ── 数据采集 · 场景列表（2026-12-21）──────────────────────────────────
+    //   菜单权限独立开关 scene_enabled（超管恒可用）；数据归属 tenantOf。
+    //   照片走临时 token（手机扫码 / 电脑粘贴都共用），保存场景时绑定到 scene_id。
+    if (p.startsWith('/api/scene/')) {
+      const canScene = isAdmin || !!Number(user.scene_enabled);
+      if (!canScene) return sendJson(res, 403, { error: '未开启数据采集-场景列表权限，请联系超级管理员' });
+      const scUid = tenantId;
+
+      if (method === 'GET' && p === '/api/scene/list') {
+        const q = url.searchParams;
+        return sendJson(res, 200, await scene.listScenes({
+          userId: scUid, keyword: q.get('keyword') || '',
+          page: q.get('page'), size: q.get('size'),
+        }));
+      }
+      if (method === 'GET' && p === '/api/scene/detail') {
+        const out = await scene.getScene({ userId: scUid, id: url.searchParams.get('id') });
+        return sendJson(res, out.ok ? 200 : 404, out);
+      }
+      if (method === 'POST' && p === '/api/scene/create') {
+        const body = await readBody(req);
+        writeGuard();
+        const out = await scene.createScene({ userId: scUid, body, operator: user.username, token: body.token });
+        if (out.ok) await logOp(user, 'scene.create', { tenantId: scUid, id: out.id, name: body.scene_name });
+        return sendJson(res, out.ok ? 200 : 400, out);
+      }
+      if (method === 'POST' && p === '/api/scene/update') {
+        const body = await readBody(req);
+        writeGuard();
+        const out = await scene.updateScene({ userId: scUid, id: body.id, body, operator: user.username });
+        if (out.ok) await logOp(user, 'scene.update', { tenantId: scUid, id: body.id });
+        return sendJson(res, out.ok ? 200 : 400, out);
+      }
+      if (method === 'POST' && p === '/api/scene/owner') {
+        const body = await readBody(req);
+        writeGuard();
+        const out = await scene.setOwnerName({ userId: scUid, id: body.id, ownerName: body.ownerName });
+        if (out.ok) await logOp(user, 'scene.owner', { tenantId: scUid, id: body.id, ownerName: out.ownerName });
+        return sendJson(res, out.ok ? 200 : 400, out);
+      }
+      if (method === 'POST' && p === '/api/scene/delete') {
+        const body = await readBody(req);
+        writeGuard();
+        const out = await scene.deleteScene({ userId: scUid, id: body.id });
+        if (out.ok) await logOp(user, 'scene.delete', { tenantId: scUid, id: body.id });
+        return sendJson(res, out.ok ? 200 : 400, out);
+      }
+      // 导出 Excel：**不含负责人列**。图片以签名 URL 形式内嵌 <img>，可直接看/另存。
+      if (method === 'GET' && p === '/api/scene/export') {
+        const out = await scene.exportData({ userId: scUid });
+        const esc = (v) => String(v == null ? '' : v)
+          .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+        const IMG_COLS = new Set([6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
+        const thead = out.header.map((h) => '<th style="background:#dbeafe;font-weight:600;border:1px solid #94a3b8;padding:4px 6px">' + esc(h) + '</th>').join('');
+        const tbody = out.rows.map((row) => '<tr>' + row.map((cell, i) => {
+          const v = String(cell == null ? '' : cell);
+          // 图片格：URL 放进 <img>，Excel/WPS 打开即可直接看到，右键可另存
+          if (IMG_COLS.has(i) && /^https?:\/\//i.test(v)) {
+            const url = v.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+            return '<td style="border:1px solid #94a3b8;padding:2px;text-align:center"><img src="' + url + '" width="96" height="72" style="object-fit:cover"></td>';
+          }
+          return '<td style="border:1px solid #94a3b8;padding:4px 6px;mso-number-format:\'\\@\'">' + esc(v) + '</td>';
+        }).join('') + '</tr>').join('');
+        const html = '<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel">'
+          + '<head><meta charset="utf-8"></head><body><table border="1" cellspacing="0">'
+          + '<thead><tr>' + thead + '</tr></thead><tbody>' + tbody + '</tbody></table></body></html>';
+        await logOp(user, 'scene.export', { tenantId: scUid, rows: out.rows.length, ownerExcluded: true });
+        res.writeHead(200, {
+          'content-type': 'application/vnd.ms-excel; charset=utf-8',
+          'content-disposition': 'attachment; filename*=UTF-8\'\'' + encodeURIComponent('场景列表_' + new Date().toISOString().slice(0, 10) + '.xls'),
+        });
+        return res.end('\ufeff' + html);
+      }
+
+      // —— 照片上传：临时 token（电脑端生成链接 + 手机扫码 / 电脑粘贴共用）——
+      if (method === 'POST' && p === '/api/scene/upload-token') {
+        writeGuard();
+        const out = await scene.createUploadToken({ userId: scUid, operator: user.username });
+        await logOp(user, 'scene.upload_token', { tenantId: scUid });
+        return sendJson(res, 200, Object.assign(out, { link: serverUrlOf(req) + '/m-upload?t=' + out.token + '&k=scene' }));
+      }
+      if (method === 'GET' && p === '/api/scene/upload-token') {
+        const token = url.searchParams.get('token') || '';
+        const out = await scene.uploadSession(token);
+        if (!out.ok) return sendJson(res, 200, out);
+        const imgs = await scene.tokenImages({ userId: scUid, token });
+        return sendJson(res, 200, Object.assign(out, { images: imgs }));
+      }
+      if (method === 'POST' && p === '/api/scene/upload') {
+        writeGuard();
+        const body = await readBody(req, 9e6);
+        const sess = await scene.uploadSession(body.token);
+        if (!sess.ok) return sendJson(res, 400, sess);
+        if (Number(sess.userId) !== Number(scUid)) return sendJson(res, 403, { error: '这个上传链接不属于当前账号' });
+        const out = await scene.uploadImageToToken({
+          token: body.token, dataUrl: body.image || body.imageBase64,
+          ip: req.headers['x-forwarded-for'] || (req.socket && req.socket.remoteAddress) || '',
+        });
+        return sendJson(res, out.ok ? 200 : 400, out);
+      }
+      if (method === 'POST' && p === '/api/scene/upload/remove') {
+        writeGuard();
+        const body = await readBody(req);
+        const out = await scene.removeTokenImage({ userId: scUid, id: body.id });
+        return sendJson(res, out.ok ? 200 : 400, out);
+      }
+
+      return sendJson(res, 404, { error: '未知的场景列表接口' });
+    }
+
     // ── 补货单管理（v0.3.12）──────────────────────────────────────────────
     //    「采用补货建议」把比价结果按供应商归集生成补货单，之后在这里对账：
     //    关联同一供应商的货单 → 显示货单金额 → 一致 / 相差多少。
@@ -9040,7 +9173,7 @@ const server = http.createServer(async (req, res) => {
           `SELECT id, username, status, display_name, note, last_login_at, created_at,
                   qnh_refund_enabled, qnh_profit_enabled, product_enabled, market_enabled,
                   billing_enabled, replenish_enabled, price_enabled, after_sale_enabled,
-                  supplier_enabled, waybill_enabled, replenish_order_enabled
+                  supplier_enabled, waybill_enabled, replenish_order_enabled, scene_enabled
              FROM app_user WHERE id = ? AND owner_id = ?`, [n, ownerId]
         );
         return rows[0] || null;
@@ -9060,6 +9193,7 @@ const server = http.createServer(async (req, res) => {
         supplierEnabled: !!Number(u.supplier_enabled),
         waybillEnabled: !!Number(u.waybill_enabled),
         replenishOrderEnabled: !!Number(u.replenish_order_enabled),
+        sceneEnabled: !!Number(u.scene_enabled),
         slowmoveEnabled: !!Number(u.slowmove_enabled),
         productSyncEnabled: !!Number(u.product_sync_enabled),
       });

@@ -576,6 +576,20 @@
     .m-date-popper .el-date-range-picker__content.is-right { border-left: 0; border-top: 1px solid #e4e4e4; }
   }
 
+  /* 数据采集-场景列表：手机端把表格改成卡片，避免横向滚动 */
+  .scene-page .filter-bar { flex-wrap: wrap; gap: 8px; }
+  .scene-dlg .wb-img-grid { display:flex;flex-wrap:wrap;gap:8px; }
+  .scene-dlg .wb-img { position:relative;width:96px;height:72px;border:1px solid #dcdfe6;border-radius:6px;overflow:hidden;cursor:pointer; }
+  .scene-dlg .wb-img img { width:100%;height:100%;object-fit:cover; }
+  .scene-dlg .wb-img-del { position:absolute;top:2px;right:2px;background:#f56c6c;color:#fff;border-radius:50%;font-size:12px; padding:1px; }
+  .scene-dlg .wb-qr svg { max-width:100%;height:auto; }
+  @media (max-width: 720px) {
+    /* 手机端：表格横向滚动（列多），分页居中；弹窗铺满宽度 */
+    .scene-page .el-table__body-wrapper { overflow-x:auto; }
+    .scene-page .el-pagination { text-align:center;white-space:normal; }
+    .scene-dlg { width:96% !important; }
+  }
+
   /* 窄屏骨架：只把 1180 断点折出的 64px 图标条再收窄，给内容区让宽度；
      不改菜单结构，桌面（>720px）保持原样 */
   @media (max-width: 720px) {
@@ -3571,6 +3585,114 @@
         </el-dialog>
       </div>
 
+      <!-- ══════════ 数据采集 · 场景列表（2026-12-21，按「菜单权限」开放，手机响应式）══════════ -->
+      <div v-show="page === 'scene'" id="page-scene" class="scene-page">
+        <el-card shadow="never" class="section-card">
+          <div class="filter-bar">
+            <span class="fb-label">场景列表</span>
+            <span class="loginid" style="margin-left:8px">广角镜头，每张拍摄尽量站远一点，把整个场景包含在镜头内</span>
+            <div style="margin-left:auto;display:flex;gap:8px;flex-wrap:wrap">
+              <el-button size="small" type="primary" icon="el-icon-plus" @click="openSceneEdit()">新增场景</el-button>
+              <el-button size="small" icon="el-icon-download" @click="exportScene">导出 Excel</el-button>
+            </div>
+          </div>
+          <div class="filter-bar" style="margin-top:6px">
+            <el-input v-model="sc.keyword" size="small" style="width:260px" clearable
+                      placeholder="场景序号 / 名称 / 类别 / 采集员 / 负责人"
+                      @keyup.enter.native="loadScenes" @clear="loadScenes"></el-input>
+            <el-button size="small" @click="loadScenes">搜索</el-button>
+          </div>
+
+          <el-table :data="sc.rows" size="small" border stripe v-loading="sc.loading" class="scene-table">
+            <el-table-column label="场景序号" prop="scene_no" width="100"></el-table-column>
+            <el-table-column label="场景类别" prop="scene_type" width="120"></el-table-column>
+            <el-table-column label="场景名称" prop="scene_name" min-width="160"></el-table-column>
+            <el-table-column label="场景地址" prop="scene_addr" min-width="200"></el-table-column>
+            <el-table-column label="采集员信息" prop="collector" width="130"></el-table-column>
+            <el-table-column label="电话" prop="phone" width="120"></el-table-column>
+            <el-table-column label="负责人" min-width="140">
+              <template slot-scope="p">
+                <el-popover placement="top" width="240" trigger="click"
+                            v-model="sc.ownerPop[p.row.id]">
+                  <div style="display:flex;gap:6px;align-items:center">
+                    <el-input size="mini" v-model="sc.ownerDraft[p.row.id]" placeholder="负责人名称" @keyup.enter.native="saveSceneOwner(p.row)"></el-input>
+                    <el-button size="mini" type="primary" @click="saveSceneOwner(p.row)">保存</el-button>
+                  </div>
+                  <el-button slot="reference" type="text" size="mini" icon="el-icon-edit-outline"
+                             @click="sc.ownerDraft[p.row.id] = p.row.owner_name || ''">
+                    {{ p.row.owner_name || '点击填写' }}
+                  </el-button>
+                </el-popover>
+              </template>
+            </el-table-column>
+            <el-table-column label="照片" width="90" align="center">
+              <template slot-scope="p">
+                <el-button type="text" size="mini" @click="openSceneEdit(p.row)">
+                  {{ p.row.image_count }} 张
+                </el-button>
+              </template>
+            </el-table-column>
+            <el-table-column label="备注" prop="remark" min-width="160"></el-table-column>
+            <el-table-column label="操作" width="120" fixed="right">
+              <template slot-scope="p">
+                <el-button type="text" size="mini" @click="openSceneEdit(p.row)">编辑</el-button>
+                <el-button type="text" size="mini" style="color:#f56c6c" @click="deleteSceneRow(p.row)">删除</el-button>
+              </template>
+            </el-table-column>
+          </el-table>
+          <div style="margin-top:12px;text-align:right">
+            <el-pagination background layout="total, prev, pager, next" :total="sc.total"
+                           :page-size="sc.size" :current-page="sc.page"
+                           @current-change="onScenePage"></el-pagination>
+          </div>
+        </el-card>
+      </div>
+
+      <!-- 场景新增/编辑弹窗 -->
+      <el-dialog :title="sc.dlg.id ? '编辑场景' : '新增场景'" :visible.sync="sc.dlg.visible"
+                 width="720px" :close-on-click-modal="false" class="scene-dlg" @close="unbindScenePaste(); sceneStopPoll()">
+        <el-form label-width="90px" size="small">
+          <el-row :gutter="10">
+            <el-col :xs="24" :sm="12"><el-form-item label="场景序号"><el-input v-model="sc.dlg.scene_no"></el-input></el-form-item></el-col>
+            <el-col :xs="24" :sm="12"><el-form-item label="场景类别"><el-input v-model="sc.dlg.scene_type"></el-input></el-form-item></el-col>
+          </el-row>
+          <el-form-item label="场景名称"><el-input v-model="sc.dlg.scene_name" placeholder="必填"></el-input></el-form-item>
+          <el-form-item label="场景地址"><el-input v-model="sc.dlg.scene_addr"></el-input></el-form-item>
+          <el-row :gutter="10">
+            <el-col :xs="24" :sm="12"><el-form-item label="采集员信息"><el-input v-model="sc.dlg.collector"></el-input></el-form-item></el-col>
+            <el-col :xs="24" :sm="12"><el-form-item label="电话"><el-input v-model="sc.dlg.phone"></el-input></el-form-item></el-col>
+          </el-row>
+          <el-form-item label="负责人"><el-input v-model="sc.dlg.owner_name" placeholder="公司可在列表逐行修改"></el-input></el-form-item>
+          <el-form-item label="备注"><el-input v-model="sc.dlg.remark" type="textarea" :rows="2"></el-input></el-form-item>
+          <el-form-item label="场景照片">
+            <div class="wb-img-grid">
+              <div class="wb-img" v-for="(im, idx) in sc.dlg.images" :key="im.id || idx">
+                <img :src="im.url" @click="previewSceneImg(im.url)">
+                <i class="el-icon-close wb-img-del" @click="removeSceneImg(im)"></i>
+              </div>
+            </div>
+            <input ref="sceneFile" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple
+                   style="display:none" @change="onSceneFiles">
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:6px">
+              <el-button size="small" icon="el-icon-upload" @click="$refs.sceneFile && $refs.sceneFile.click()">选照片</el-button>
+              <el-button size="small" icon="el-icon-document-copy" @click="makeSceneUploadLink">{{ sc.dlg.token ? '刷新二维码' : '手机扫码上传' }}</el-button>
+              <span class="loginid">或直接在输入框按 Ctrl+V 粘贴截图 · 已传 {{ sc.dlg.images.length }} 张</span>
+            </div>
+            <div v-if="sc.dlg.link" style="margin-top:10px;display:flex;gap:14px;align-items:center;flex-wrap:wrap">
+              <div class="wb-qr" v-html="sc.dlg.qr"></div>
+              <div style="font-size:12px;color:#606266">
+                手机扫码上传照片（一次可选多张），剩余 {{ sc.dlg.leftSec }} 秒<br>
+                <el-button type="text" size="mini" @click="copySceneLink">复制手机链接</el-button>
+              </div>
+            </div>
+          </el-form-item>
+        </el-form>
+        <span slot="footer">
+          <el-button size="small" @click="closeSceneDlg">取消</el-button>
+          <el-button size="small" type="primary" :loading="sc.dlg.saving" @click="saveScene">保存场景</el-button>
+        </span>
+      </el-dialog>
+
       <!-- ══════════ 供应商管理（v0.3.0，按「菜单权限」开放） ══════════ -->
       <div v-show="page === 'supplier'" id="page-supplier">
         <el-card shadow="never" class="section-card">
@@ -6107,6 +6229,17 @@ const vm = new Vue({
       defaultPddChat: '你好，麻烦尽快开一下发票，在平台都已经申请！！！如需线下开票，我的抬头：{companyName}，'
         + '税号：{taxNo}，邮箱：{email}，非常感谢，已经在平台申请！！！',
       previewText: '', saveOk: false,
+      // 数据采集-场景列表（2026-12-21）
+      sc: {
+        rows: [], total: 0, page: 1, size: 50, keyword: '', loading: false,
+        ownerPop: {}, ownerDraft: {},
+        dlg: {
+          visible: false, id: null, saving: false, images: [],
+          scene_no: '', scene_type: '', scene_name: '', scene_addr: '',
+          collector: '', phone: '', owner_name: '', remark: '',
+          token: '', link: '', qr: '', leftSec: 0, polling: null,
+        },
+      },
       users: [], newUser: { username: '', company: '', password: '', role: 'user', taxNo: '', email: '', note: '', brandId: 1, expiryMode: '1m', expiresAt: '' },
       signupApplies: [], // 注册申请（登录页自助提交，超管只读）
       // 品牌方（商品数据按品牌方共享）：列表 + 管理弹框
@@ -6140,6 +6273,7 @@ const vm = new Vue({
         { key: 'price', label: '平台取价', field: 'priceEnabled', tip: '登录齐货通、重新取价、配置阿发Token、选购加购' },
         { key: 'supplier', label: '供应商管理', field: 'supplierEnabled', tip: '维护供应商字典（名称/备注），货单里的供应商从这里选' },
         { key: 'waybill', label: '货单管理', field: 'waybillEnabled', tip: '新增/查看/删除采购货单，手机扫码上传货单图片' },
+        { key: 'scene', label: '场景列表', field: 'sceneEnabled', tip: '数据采集：场景信息 + 任意张照片，手机扫码/粘贴上传，导出不含负责人' },
         { key: 'replenishOrder', label: '补货单管理', field: 'replenishOrderEnabled', tip: '补货建议生成的采购单在这里对账，关联同供应商货单看金额差异' },
         { key: 'staff', label: '员工管理', field: 'staffEnabled', tip: '给本账号建员工、分配菜单（只有超级管理员能给主体账号开通）' },
       ],
@@ -6287,6 +6421,9 @@ const vm = new Vue({
           this.canAfter ? { key: 'after', label: '商品售后', icon: 'el-icon-refresh-left' } : null,
           this.canProfit ? { key: 'profit', label: '实时毛利监控', icon: 'el-icon-s-data' } : null,
         ].filter(Boolean) },
+        { title: '数据采集', items: [
+          this.canScene ? { key: 'scene', label: '场景列表', icon: 'el-icon-camera-solid' } : null,
+        ].filter(Boolean) },
         { title: '系统', items: [
           this.canStaff ? { key: 'staff', label: '员工管理', icon: 'el-icon-user-solid' } : null,
           this.isAdmin ? { key: 'admin', label: '系统管理', icon: 'el-icon-setting' } : null,
@@ -6398,6 +6535,8 @@ const vm = new Vue({
     // 供应商管理 / 货单管理（v0.3.0）：两个独立菜单开关，超管始终可见
     canSupplier() { return !!(this.me && (this.me.role === 'admin' || this.me.supplierEnabled)); },
     canWaybill() { return !!(this.me && (this.me.role === 'admin' || this.me.waybillEnabled)); },
+    // 数据采集-场景列表（2026-12-21，独立菜单开关，超管恒可见）
+    canScene() { return !!(this.me && (this.me.role === 'admin' || this.me.sceneEnabled)); },
     canReplenishOrder() { return !!(this.me && (this.me.role === 'admin' || this.me.replenishOrderEnabled)); },
     /** 比价弹窗里实际显示的行（只看买贵了 + 关键词），服务端已把买贵的排在最前 */
     /** 补货单明细行编辑的金额预览（与服务端 lineOf 同口径：件数 × 规格 × 单价，四舍五入到分） */
@@ -7334,6 +7473,7 @@ const vm = new Vue({
       if (p === 'billing' && !this.canBilling) p = 'board';
       if (p === 'supplier' && !this.canSupplier) p = 'board';
       if (p === 'waybill' && !this.canWaybill) p = 'board';
+      if (p === 'scene' && !this.canScene) p = 'board';
       if (p === 'replenishOrder' && !this.canReplenishOrder) p = 'board';
       // 员工账号兜底：上面各条回落到 'board'（1688发票）的规则对员工不适用，
       // 员工只允许导航里出现的页面（外加毛利页的「牵牛花配置」；退单提醒配置已对员工关闭）
@@ -7350,6 +7490,7 @@ const vm = new Vue({
       if (p === 'mapping') this.loadMapping();
       if (p === 'supplier') this.loadSuppliers();
       if (p === 'waybill') this.loadWaybills();
+      if (p === 'scene') this.loadScenes();
       if (p === 'replenishOrder') this.loadReplenishOrders();
       if (p === 'price1688') { this.loadPrice1688(); this.loadPriceRef(); }
       if (p === 'slowmove') { this.loadSlowMovers(); if (this.isAdmin) this.loadProducts(); }
@@ -8165,6 +8306,207 @@ const vm = new Vue({
       if (box && box.polling) { clearInterval(box.polling); box.polling = null; }
     },
     /** 生成/刷新手机扫码上传链接（顺带开 2 秒轮询，手机传完电脑上自动出现） */
+    // ══════ 数据采集 · 场景列表（2026-12-21）══════
+    async loadScenes() {
+      this.sc.loading = true;
+      try {
+        const d = await this.api('/api/scene/list?page=' + this.sc.page + '&size=' + this.sc.size
+          + '&keyword=' + encodeURIComponent(this.sc.keyword || ''));
+        if (d && d.ok) { this.sc.rows = d.rows || []; this.sc.total = Number(d.total) || 0; }
+        else this.$message.error((d && d.error) || '加载失败');
+      } catch (e) { this.$message.error('加载失败：' + (e.message || e)); }
+      finally { this.sc.loading = false; }
+    },
+    onScenePage(p) { this.sc.page = p; this.loadScenes(); },
+    async exportScene() {
+      try {
+        const r = await fetch(this.withTenant('/api/scene/export'), { credentials: 'same-origin' });
+        if (!r.ok) { this.$message.error('导出失败（' + r.status + '）'); return; }
+        const blob = await r.blob();
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = '场景列表_' + new Date().toISOString().slice(0, 10) + '.xls';
+        document.body.appendChild(a); a.click(); document.body.removeChild(a);
+        setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+        this.$message.success('已导出（不含负责人）');
+      } catch (e) { this.$message.error('导出失败：' + (e.message || e)); }
+    },
+    resetSceneDlg() {
+      const d = this.sc.dlg;
+      Object.assign(d, {
+        id: null, scene_no: '', scene_type: '', scene_name: '', scene_addr: '',
+        collector: '', phone: '', owner_name: '', remark: '', images: [],
+        token: '', link: '', qr: '', leftSec: 0, saving: false,
+      });
+      this.sceneStopPoll();
+    },
+    async openSceneEdit(row) {
+      this.resetSceneDlg();
+      const d = this.sc.dlg;
+      if (row) {
+        Object.assign(d, {
+          id: row.id, scene_no: row.scene_no, scene_type: row.scene_type,
+          scene_name: row.scene_name, scene_addr: row.scene_addr,
+          collector: row.collector, phone: row.phone, owner_name: row.owner_name, remark: row.remark,
+        });
+        try {
+          const r = await this.api('/api/scene/detail?id=' + encodeURIComponent(row.id));
+          if (r && r.ok) d.images = r.images || [];
+        } catch (e) { /* 详情失败不阻断编辑 */ }
+      }
+      d.visible = true;
+      this.bindScenePaste();
+      // 已经绑定好的图不需要 token；只有新增图时才生成
+    },
+    closeSceneDlg() {
+      this.sc.dlg.visible = false;
+      this.unbindScenePaste();
+      this.sceneStopPoll();
+    },
+    async saveScene() {
+      const d = this.sc.dlg;
+      if (!d.scene_name) { this.$message.warning('请填写场景名称'); return; }
+      d.saving = true;
+      try {
+        const body = {
+          scene_no: d.scene_no, scene_type: d.scene_type, scene_name: d.scene_name,
+          scene_addr: d.scene_addr, collector: d.collector, phone: d.phone,
+          owner_name: d.owner_name, remark: d.remark,
+        };
+        const url = d.id ? '/api/scene/update' : '/api/scene/create';
+        const r = await this.api(url, {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(Object.assign({ id: d.id, token: d.token || undefined }, body)),
+        });
+        if (!r || !r.ok) { this.$message.error((r && r.error) || '保存失败'); return; }
+        this.$message.success('已保存');
+        this.closeSceneDlg();
+        this.loadScenes();
+      } catch (e) { this.$message.error('保存失败：' + (e.message || e)); }
+      finally { d.saving = false; }
+    },
+    async deleteSceneRow(row) {
+      try {
+        await this.$confirm('确定删除场景「' + (row.scene_name || row.scene_no) + '」？照片记录也会一起删除。', '提示', { type: 'warning' });
+      } catch (e) { return; }
+      try {
+        const d = await this.api('/api/scene/delete', {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ id: row.id }),
+        });
+        if (!d || !d.ok) { this.$message.error((d && d.error) || '删除失败'); return; }
+        this.$message.success('已删除');
+        this.loadScenes();
+      } catch (e) { this.$message.error('删除失败：' + (e.message || e)); }
+    },
+    async saveSceneOwner(row) {
+      const name = this.sc.ownerDraft[row.id];
+      try {
+        const d = await this.api('/api/scene/owner', {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ id: row.id, ownerName: name }),
+        });
+        if (!d || !d.ok) { this.$message.error((d && d.error) || '修改失败'); return; }
+        row.owner_name = d.ownerName || '';
+        this.sc.ownerPop[row.id] = false;
+        this.$message.success('负责人已更新');
+      } catch (e) { this.$message.error('修改失败：' + (e.message || e)); }
+    },
+    // —— 场景照片上传：手机扫码 / 电脑选图 / Ctrl+V 粘贴，共用同一 token ——
+    async makeSceneUploadLink() {
+      const d = this.sc.dlg;
+      try {
+        const r = await this.api('/api/scene/upload-token', {
+          method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}',
+        });
+        if (!r || !r.ok) { this.$message.error((r && r.error) || '生成上传链接失败'); return; }
+        this.sceneStopPoll();
+        d.token = r.token; d.link = r.link || '';
+        d.leftSec = Number(r.ttl) || 300;
+        d.qr = this.qrSvg(d.link);
+        d.polling = setInterval(() => this.pollSceneUpload(), 2000);
+        this.$message.success('二维码已生成，手机扫码可传多张');
+      } catch (e) { this.$message.error('生成上传链接失败：' + (e.message || e)); }
+    },
+    sceneStopPoll() {
+      const d = this.sc.dlg;
+      if (d.polling) { clearInterval(d.polling); d.polling = null; }
+    },
+    async pollSceneUpload() {
+      const d = this.sc.dlg;
+      if (!d.token || !d.visible) { this.sceneStopPoll(); return; }
+      try {
+        const r = await this.api('/api/scene/upload-token?token=' + encodeURIComponent(d.token));
+        if (!r || !r.ok) { d.leftSec = 0; this.sceneStopPoll(); return; }
+        d.leftSec = Number(r.leftSec) || 0;
+        d.images = r.images || [];
+        if (d.leftSec <= 0) this.sceneStopPoll();
+      } catch (e) { /* 轮询失败静默重试 */ }
+    },
+    onSceneFiles(e) {
+      const files = Array.prototype.slice.call((e.target && e.target.files) || []);
+      if (e.target) e.target.value = '';
+      (async () => { for (const f of files) await this.uploadSceneImage(f, f.name); })();
+    },
+    bindScenePaste() {
+      this.unbindScenePaste();
+      this._scenePaste = (e) => {
+        if (!this.sc.dlg.visible) return;
+        const items = (e.clipboardData && e.clipboardData.items) || [];
+        for (const it of items) {
+          if (it.type && /^image\//.test(it.type)) {
+            const f = it.getAsFile();
+            if (f) { e.preventDefault(); this.uploadSceneImage(f, '粘贴图片'); }
+          }
+        }
+      };
+      document.addEventListener('paste', this._scenePaste);
+    },
+    unbindScenePaste() {
+      if (this._scenePaste) { document.removeEventListener('paste', this._scenePaste); this._scenePaste = null; }
+    },
+    async uploadSceneImage(file, name) {
+      const d = this.sc.dlg;
+      if (!/^image\/(png|jpeg|jpg|webp|gif)$/i.test(file.type || '')) { this.$message.warning('只支持 png / jpg / webp / gif'); return; }
+      if (file.size > 5 * 1024 * 1024) { this.$message.warning('图片超过 5MB，请压缩后再传'); return; }
+      try {
+        if (!d.token) await this.makeSceneUploadLink();
+        if (!d.token) return;
+        const dataUrl = await this.compressAfImage(file);
+        const r = await this.api('/api/scene/upload', {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ token: d.token, image: dataUrl }),
+        });
+        if (!r || !r.ok) { this.$message.error((r && r.error) || '上传失败'); return; }
+        await this.pollSceneUpload();
+        void name;
+      } catch (e) { this.$message.error('上传失败：' + (e.message || e)); }
+    },
+    async removeSceneImg(im) {
+      const d = this.sc.dlg;
+      // 已保存的图（有 scene_id）前端先移除，暂存的走删除接口
+      if (!im.id || !d.token) { d.images = d.images.filter((x) => x !== im); return; }
+      try {
+        const r = await this.api('/api/scene/upload/remove', {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ id: im.id }),
+        });
+        if (!r || !r.ok) { this.$message.error((r && r.error) || '删除失败'); return; }
+        await this.pollSceneUpload();
+      } catch (e) { this.$message.error('删除失败：' + (e.message || e)); }
+    },
+    previewSceneImg(url) { if (url) window.open(url, '_blank'); },
+    copySceneLink() {
+      const txt = this.sc.dlg.link || '';
+      if (!txt) return;
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(txt).then(() => this.$message.success('链接已复制')).catch(() => this.$message.warning('复制失败，请手动选中'));
+        return;
+      }
+      const ta = document.createElement('textarea'); ta.value = txt; document.body.appendChild(ta); ta.select();
+      try { document.execCommand('copy'); this.$message.success('链接已复制'); } catch (e) { this.$message.warning('复制失败，请手动选中'); }
+      document.body.removeChild(ta);
+    },
     async makeAfUploadLink(box) {
       if (!box) return;
       box.error = '';

@@ -64,6 +64,7 @@ CREATE TABLE IF NOT EXISTS `app_user` (
   `staff_enabled`        TINYINT(1)    NOT NULL DEFAULT 0      COMMENT '是否允许查看员工管理页（1=开启，超级管理员走用户管理；v0.3.13）',
   `market_enabled`       TINYINT(1)    NOT NULL DEFAULT 0      COMMENT '是否允许查看交易市场页（1=开启，超级管理员始终可见）',
   `billing_enabled`      TINYINT(1)    NOT NULL DEFAULT 0      COMMENT '是否允许查看账单页（1=开启，超级管理员始终可见）',
+  `scene_enabled`        TINYINT(1)    NOT NULL DEFAULT 0      COMMENT '是否允许查看数据采集-场景列表（1=开启，超级管理员始终可见）',
   `token_version`        INT           NOT NULL DEFAULT 1      COMMENT '会话版本：改密/禁用时 +1，旧登录态立即失效',
   `must_change_password` TINYINT(1)    NOT NULL DEFAULT 0      COMMENT '是否强制下次登录修改密码',
   `created_by`           INT           DEFAULT NULL            COMMENT '创建者（管理员ID）',
@@ -921,3 +922,48 @@ CREATE TABLE IF NOT EXISTS `pdd_collect_summary` (
   KEY `idx_pdcs_name`   (`user_id`, `mall_name`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   COMMENT='拼多多人工催收汇总（商家维度，同步后重建；列表分页直接查它）';
+
+-- ============================================================================
+-- 表 5.9: scene_item —— 数据采集 · 场景列表（2026-12-21）
+--   一行 = 一个场景。固定业务字段 + 任意张照片（照片在 scene_image）。
+--   负责人 owner_name 是公司可在列表逐行修改的字段；导出 Excel 刻意不含该列。
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS `scene_item` (
+  `id`            BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `user_id`       INT           NOT NULL DEFAULT 1   COMMENT '数据归属用户（员工录入时记所属主体账号）',
+  `scene_no`      VARCHAR(64)   NOT NULL DEFAULT ''  COMMENT '场景序号',
+  `scene_type`    VARCHAR(128)  NOT NULL DEFAULT ''  COMMENT '场景类别',
+  `scene_name`    VARCHAR(255)  NOT NULL DEFAULT ''  COMMENT '场景名称',
+  `scene_addr`    VARCHAR(512)  NOT NULL DEFAULT ''  COMMENT '场景地址',
+  `collector`     VARCHAR(128)  NOT NULL DEFAULT ''  COMMENT '采集员信息',
+  `phone`         VARCHAR(64)   NOT NULL DEFAULT ''  COMMENT '电话',
+  `owner_name`    VARCHAR(128)  NOT NULL DEFAULT ''  COMMENT '负责人（公司可在列表逐行修改；导出不含此列）',
+  `remark`        VARCHAR(512)  NOT NULL DEFAULT ''  COMMENT '备注',
+  `created_by`    VARCHAR(64)   DEFAULT NULL         COMMENT '创建人登录账号',
+  `created_at`    DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at`    DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_scene_user` (`user_id`, `id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  COMMENT='数据采集-场景列表（每条场景一行，照片在 scene_image）';
+
+-- ============================================================================
+-- 表 5.10: scene_image —— 场景照片（2026-12-21）
+--   存七牛对象 key；scene_id=0 为待绑定（手机/电脑端先传到 token 下，保存时绑定）。
+--   任意多张，按 sort 排序；删除场景只删库里的行，七牛对象保留（避免误删）。
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS `scene_image` (
+  `id`         BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `user_id`    INT           NOT NULL DEFAULT 1   COMMENT '数据归属用户（与 scene_item 一致）',
+  `scene_id`   BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '所属场景（0=还没绑定，等电脑端保存）',
+  `token`      CHAR(32)      DEFAULT NULL         COMMENT '上传时用的临时令牌（绑定后清空）',
+  `object_key` VARCHAR(512)  NOT NULL             COMMENT '七牛对象 key（不含域名，展示时签名）',
+  `mime`       VARCHAR(64)   DEFAULT NULL         COMMENT '图片类型（image/jpeg 等）',
+  `size`       INT UNSIGNED  DEFAULT NULL         COMMENT '图片字节数',
+  `sort`       INT           NOT NULL DEFAULT 0   COMMENT '同场景内展示顺序',
+  `created_at` DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_si_scene` (`scene_id`, `user_id`, `sort`),
+  KEY `idx_si_token` (`token`, `user_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  COMMENT='数据采集-场景照片（存七牛 key；scene_id=0 为待绑定）';

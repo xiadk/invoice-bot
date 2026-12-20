@@ -1847,6 +1847,58 @@ async function migrate(conn, dbName) {
     );
   }
 
+  // ── 数据采集 · 场景列表（2026-12-21）──
+  //   新增大类「数据采集」下的「场景列表」菜单：每条场景含固定业务字段 + 任意张照片。
+  //   scene_item 主表；scene_image 图片表（存七牛 key，任意多张按 sort 排序）。
+  //   负责人是独立列 owner_name，公司可在列表逐行修改；导出接口刻意不含该列。
+  //   scene_enabled 是独立菜单开关（app_user 加列，超管恒可见）。
+  //   ⚠ 与 sql/schema.sql 同源，改一处就要改另一处。
+  if (!(await colExists('app_user', 'scene_enabled'))) {
+    await q("ALTER TABLE `app_user` ADD COLUMN `scene_enabled` TINYINT(1) NOT NULL DEFAULT 0 "
+      + "COMMENT '是否允许查看数据采集-场景列表（1=开启，超级管理员始终可见）'");
+  }
+  if (!(await tableExists('scene_item'))) {
+    await q(
+      'CREATE TABLE `scene_item` (' +
+      '  `id`            BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,' +
+      "  `user_id`       INT           NOT NULL DEFAULT 1   COMMENT '数据归属用户（员工录入时记所属主体账号）'," +
+      "  `scene_no`      VARCHAR(64)   NOT NULL DEFAULT ''  COMMENT '场景序号'," +
+      "  `scene_type`    VARCHAR(128)  NOT NULL DEFAULT ''  COMMENT '场景类别'," +
+      "  `scene_name`    VARCHAR(255)  NOT NULL DEFAULT ''  COMMENT '场景名称'," +
+      "  `scene_addr`    VARCHAR(512)  NOT NULL DEFAULT ''  COMMENT '场景地址'," +
+      "  `collector`     VARCHAR(128)  NOT NULL DEFAULT ''  COMMENT '采集员信息'," +
+      "  `phone`         VARCHAR(64)   NOT NULL DEFAULT ''  COMMENT '电话'," +
+      "  `owner_name`    VARCHAR(128)  NOT NULL DEFAULT ''  COMMENT '负责人（公司可在列表逐行修改；导出不含此列）'," +
+      "  `remark`        VARCHAR(512)  NOT NULL DEFAULT ''  COMMENT '备注'," +
+      "  `created_by`    VARCHAR(64)   DEFAULT NULL         COMMENT '创建人登录账号'," +
+      '  `created_at`    DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,' +
+      '  `updated_at`    DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,' +
+      '  PRIMARY KEY (`id`),' +
+      '  KEY `idx_scene_user` (`user_id`, `id`)' +
+      ') ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci' +
+      "  COMMENT='数据采集-场景列表（每条场景一行，照片在 scene_image）'"
+    );
+  }
+  if (!(await tableExists('scene_image'))) {
+    await q(
+      'CREATE TABLE `scene_image` (' +
+      '  `id`         BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,' +
+      "  `user_id`    INT           NOT NULL DEFAULT 1   COMMENT '数据归属用户（与 scene_item 一致）'," +
+      "  `scene_id`   BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '所属场景（0=还没绑定，等电脑端保存）'," +
+      "  `token`      CHAR(32)      DEFAULT NULL         COMMENT '上传时用的临时令牌（绑定后清空）'," +
+      "  `object_key` VARCHAR(512)  NOT NULL             COMMENT '七牛对象 key（不含域名，展示时签名）'," +
+      "  `mime`       VARCHAR(64)   DEFAULT NULL         COMMENT '图片类型（image/jpeg 等）'," +
+      "  `size`       INT UNSIGNED  DEFAULT NULL         COMMENT '图片字节数'," +
+      "  `sort`       INT           NOT NULL DEFAULT 0   COMMENT '同场景内展示顺序'," +
+      '  `created_at` DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,' +
+      '  PRIMARY KEY (`id`),' +
+      '  KEY `idx_si_scene` (`scene_id`, `user_id`, `sort`),' +
+      '  KEY `idx_si_token` (`token`, `user_id`)' +
+      ') ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci' +
+      "  COMMENT='数据采集-场景照片（存七牛 key；scene_id=0 为待绑定）'"
+    );
+  }
+
   // ── 货单开票状态（v0.3.6）──
   //   列表页「图片」右边展示，点击可切换。历史数据一律默认 0（未开票）。
   if (await tableExists('waybill')) {
