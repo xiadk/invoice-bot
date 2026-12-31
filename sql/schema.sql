@@ -65,6 +65,8 @@ CREATE TABLE IF NOT EXISTS `app_user` (
   `market_enabled`       TINYINT(1)    NOT NULL DEFAULT 0      COMMENT '是否允许查看交易市场页（1=开启，超级管理员始终可见）',
   `billing_enabled`      TINYINT(1)    NOT NULL DEFAULT 0      COMMENT '是否允许查看账单页（1=开启，超级管理员始终可见）',
   `scene_enabled`        TINYINT(1)    NOT NULL DEFAULT 0      COMMENT '是否允许查看数据采集-场景列表（1=开启，超级管理员始终可见）',
+  `glove_enabled`        TINYINT(1)    NOT NULL DEFAULT 0      COMMENT '是否允许查看数据采集-手套采集时长（1=开启，超级管理员始终可见）',
+  `collector_enabled`    TINYINT(1)    NOT NULL DEFAULT 0      COMMENT '是否允许查看数据采集-采集人员（1=开启，超级管理员始终可见）',
   `token_version`        INT           NOT NULL DEFAULT 1      COMMENT '会话版本：改密/禁用时 +1，旧登录态立即失效',
   `must_change_password` TINYINT(1)    NOT NULL DEFAULT 0      COMMENT '是否强制下次登录修改密码',
   `created_by`           INT           DEFAULT NULL            COMMENT '创建者（管理员ID）',
@@ -967,3 +969,43 @@ CREATE TABLE IF NOT EXISTS `scene_image` (
   KEY `idx_si_token` (`token`, `user_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   COMMENT='数据采集-场景照片（存七牛 key；scene_id=0 为待绑定）';
+
+-- ============================================================================
+-- 表 5.11: glove_duration —— 数据采集 · 手套采集时长（2026-12-31）
+--   一行 = 一条采集记录；录制总时长 / 有效时长按分钟入库，展示为「X小时Y分钟」。
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS `glove_duration` (
+  `id`                BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `user_id`           INT           NOT NULL DEFAULT 1   COMMENT '数据归属用户（员工录入时记所属主体账号）',
+  `name`              VARCHAR(128)  NOT NULL DEFAULT ''  COMMENT '姓名',
+  `phone`             VARCHAR(64)   NOT NULL DEFAULT ''  COMMENT '手机号码',
+  `host`              VARCHAR(64)   NOT NULL DEFAULT ''  COMMENT '主机',
+  `camera`            VARCHAR(64)   NOT NULL DEFAULT ''  COMMENT '相机',
+  `old_glove`         VARCHAR(64)   NOT NULL DEFAULT ''  COMMENT '旧手套',
+  `new_glove`         VARCHAR(64)   NOT NULL DEFAULT ''  COMMENT '新手套',
+  `record_minutes`    INT UNSIGNED  DEFAULT NULL         COMMENT '录制总时长（分钟，展示为 X小时Y分钟）',
+  `effective_minutes` INT UNSIGNED  DEFAULT NULL         COMMENT '有效时长（分钟，展示为 X小时Y分钟）',
+  `remark`            VARCHAR(512)  NOT NULL DEFAULT ''  COMMENT '备注',
+  `created_by`        VARCHAR(64)   DEFAULT NULL         COMMENT '创建人登录账号',
+  `created_at`        DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at`        DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_glove_user` (`user_id`, `id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  COMMENT='数据采集-手套采集时长';
+
+-- ============================================================================
+-- 表 5.12: collector_person —— 数据采集 · 采集人员名单（2026-12-31）
+--   维护姓名 + 手机号码；手套采集时长填姓名时可从这里自动带出手机号。
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS `collector_person` (
+  `id`         BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `user_id`    INT           NOT NULL DEFAULT 1   COMMENT '数据归属用户（与 glove_duration 一致）',
+  `name`       VARCHAR(128)  NOT NULL DEFAULT ''  COMMENT '姓名',
+  `phone`      VARCHAR(64)   NOT NULL DEFAULT ''  COMMENT '手机号码',
+  `created_by` VARCHAR(64)   DEFAULT NULL         COMMENT '创建人登录账号',
+  `created_at` DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_cp_user` (`user_id`, `id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  COMMENT='数据采集-采集人员名单';

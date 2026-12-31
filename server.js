@@ -397,6 +397,7 @@ const jagent = require('./lib/jd-agent');
 const qiniu = require('./lib/qiniu');
 const waybill = require('./lib/waybill');
 const scene = require('./lib/scene');
+const dataCollect = require('./lib/data-collect');
 const replenishOrder = require('./lib/replenish-order');
 const afterSales = require('./lib/product-after');
 const pdd = require('./lib/pdd');
@@ -890,6 +891,9 @@ function publicUser(u) {
     waybillEnabled: u.role === 'admin' ? true : !!Number(u.waybill_enabled),
     // 数据采集-场景列表（2026-12-21，独立菜单，默认关闭；超管恒可见）
     sceneEnabled: u.role === 'admin' ? true : !!Number(u.scene_enabled),
+    // 数据采集-手套采集时长 / 采集人员（2026-12-31，两个独立菜单，超管恒可见）
+    gloveEnabled: u.role === 'admin' ? true : !!Number(u.glove_enabled),
+    collectorEnabled: u.role === 'admin' ? true : !!Number(u.collector_enabled),
     // 补货单管理（v0.3.12，独立菜单，默认关闭；老板升级时按其货单管理权限对齐过）
     replenishOrderEnabled: u.role === 'admin' ? true : !!Number(u.replenish_order_enabled),
     // 平台取价权限（v0.2.95）：齐货通登录/重新取价、阿发Token/自动匹配/取价、选购加购
@@ -1154,6 +1158,8 @@ const MENU_PERMS = {
   supplier: { col: 'supplier_enabled', label: '供应商管理', field: 'supplierEnabled' },
   waybill: { col: 'waybill_enabled', label: '货单管理', field: 'waybillEnabled' },
   scene: { col: 'scene_enabled', label: '场景列表', field: 'sceneEnabled' },
+  glove: { col: 'glove_enabled', label: '手套采集时长', field: 'gloveEnabled' },
+  collector: { col: 'collector_enabled', label: '采集人员', field: 'collectorEnabled' },
   replenishOrder: { col: 'replenish_order_enabled', label: '补货单管理', field: 'replenishOrderEnabled' },
   // 1688比价（v0.3.43）：独立菜单权限，超管在「用户管理/员工管理」授权（与商品/补货解耦）
   price1688: { col: 'price1688_enabled', label: '1688比价', field: 'price1688Enabled' },
@@ -4093,6 +4099,8 @@ async function listUsers() {
     supplierEnabled: u.role === 'admin' ? true : !!Number(u.supplier_enabled),
     waybillEnabled: u.role === 'admin' ? true : !!Number(u.waybill_enabled),
     sceneEnabled: u.role === 'admin' ? true : !!Number(u.scene_enabled),
+    gloveEnabled: u.role === 'admin' ? true : !!Number(u.glove_enabled),
+    collectorEnabled: u.role === 'admin' ? true : !!Number(u.collector_enabled),
     replenishOrderEnabled: u.role === 'admin' ? true : !!Number(u.replenish_order_enabled),
     price1688Enabled: u.role === 'admin' ? true : !!Number(u.price1688_enabled),
     // 滞销品列表 / 商品同步（2026-11-18，独立菜单权限）
@@ -7337,6 +7345,96 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 404, { error: '未知的场景列表接口' });
     }
 
+    // ── 数据采集 · 手套采集时长 / 采集人员（2026-12-31）────────────────────
+    //   两个独立菜单开关 glove_enabled / collector_enabled（超管恒可用）；数据归属 tenantId。
+    //   时长按分钟入库，展示/导出由 lib/data-collect.js 格式化成「X小时Y分钟」。
+    const sendDataCollectXls = async (out, filename, opName, payload) => {
+      const esc = (v) => String(v == null ? '' : v)
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+      const thead = out.header.map((h) => '<th style="background:#dbeafe;font-weight:600;border:1px solid #94a3b8;padding:4px 6px">'
+        + esc(h) + '</th>').join('');
+      const tbody = out.rows.map((row) => '<tr>' + row.map((cell) =>
+        '<td style="border:1px solid #94a3b8;padding:4px 6px;mso-number-format:\'\\@\'">' + esc(cell) + '</td>').join('') + '</tr>').join('');
+      const html = '<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel">'
+        + '<head><meta charset="utf-8"></head><body><table border="1" cellspacing="0">'
+        + '<thead><tr>' + thead + '</tr></thead><tbody>' + tbody + '</tbody></table></body></html>';
+      await logOp(user, opName, Object.assign({ tenantId }, payload));
+      res.writeHead(200, {
+        'content-type': 'application/vnd.ms-excel; charset=utf-8',
+        'content-disposition': 'attachment; filename*=UTF-8\'\'' + encodeURIComponent(filename + '_' + new Date().toISOString().slice(0, 10) + '.xls'),
+      });
+      return res.end('\ufeff' + html);
+    };
+
+    if (p.startsWith('/api/glove/')) {
+      if (!(isAdmin || !!Number(user.glove_enabled))) {
+        return sendJson(res, 403, { error: '未开启数据采集-手套采集时长权限，请联系超级管理员' });
+      }
+      if (method === 'GET' && p === '/api/glove/list') {
+        const q = url.searchParams;
+        return sendJson(res, 200, await dataCollect.listGloves({
+          userId: tenantId, keyword: q.get('keyword') || '', page: q.get('page'), size: q.get('size'),
+        }));
+      }
+      if (method === 'POST' && p === '/api/glove/create') {
+        const body = await readBody(req); writeGuard();
+        const out = await dataCollect.createGlove({ userId: tenantId, body, operator: user.username });
+        if (out.ok) await logOp(user, 'glove.create', { tenantId, id: out.id, name: body.name });
+        return sendJson(res, out.ok ? 200 : 400, out);
+      }
+      if (method === 'POST' && p === '/api/glove/update') {
+        const body = await readBody(req); writeGuard();
+        const out = await dataCollect.updateGlove({ userId: tenantId, id: body.id, body, operator: user.username });
+        if (out.ok) await logOp(user, 'glove.update', { tenantId, id: body.id });
+        return sendJson(res, out.ok ? 200 : 400, out);
+      }
+      if (method === 'POST' && p === '/api/glove/delete') {
+        const body = await readBody(req); writeGuard();
+        const out = await dataCollect.deleteGlove({ userId: tenantId, id: body.id });
+        if (out.ok) await logOp(user, 'glove.delete', { tenantId, id: body.id });
+        return sendJson(res, out.ok ? 200 : 400, out);
+      }
+      if (method === 'GET' && p === '/api/glove/export') {
+        const out = await dataCollect.exportGloves({ userId: tenantId });
+        return sendDataCollectXls(out, '手套采集时长', 'glove.export', { rows: out.rows.length });
+      }
+      return sendJson(res, 404, { error: '未知的手套采集时长接口' });
+    }
+
+    if (p.startsWith('/api/collector/')) {
+      if (!(isAdmin || !!Number(user.collector_enabled))) {
+        return sendJson(res, 403, { error: '未开启数据采集-采集人员权限，请联系超级管理员' });
+      }
+      if (method === 'GET' && p === '/api/collector/list') {
+        return sendJson(res, 200, await dataCollect.listCollectors({
+          userId: tenantId, keyword: url.searchParams.get('keyword') || '',
+        }));
+      }
+      if (method === 'POST' && p === '/api/collector/create') {
+        const body = await readBody(req); writeGuard();
+        const out = await dataCollect.createCollector({ userId: tenantId, body, operator: user.username });
+        if (out.ok) await logOp(user, 'collector.create', { tenantId, id: out.id, name: body.name });
+        return sendJson(res, out.ok ? 200 : 400, out);
+      }
+      if (method === 'POST' && p === '/api/collector/update') {
+        const body = await readBody(req); writeGuard();
+        const out = await dataCollect.updateCollector({ userId: tenantId, id: body.id, body, operator: user.username });
+        if (out.ok) await logOp(user, 'collector.update', { tenantId, id: body.id });
+        return sendJson(res, out.ok ? 200 : 400, out);
+      }
+      if (method === 'POST' && p === '/api/collector/delete') {
+        const body = await readBody(req); writeGuard();
+        const out = await dataCollect.deleteCollector({ userId: tenantId, id: body.id });
+        if (out.ok) await logOp(user, 'collector.delete', { tenantId, id: body.id });
+        return sendJson(res, out.ok ? 200 : 400, out);
+      }
+      if (method === 'GET' && p === '/api/collector/export') {
+        const out = await dataCollect.exportCollectors({ userId: tenantId });
+        return sendDataCollectXls(out, '采集人员', 'collector.export', { rows: out.rows.length });
+      }
+      return sendJson(res, 404, { error: '未知的采集人员接口' });
+    }
+
     // ── 补货单管理（v0.3.12）──────────────────────────────────────────────
     //    「采用补货建议」把比价结果按供应商归集生成补货单，之后在这里对账：
     //    关联同一供应商的货单 → 显示货单金额 → 一致 / 相差多少。
@@ -9173,7 +9271,8 @@ const server = http.createServer(async (req, res) => {
           `SELECT id, username, status, display_name, note, last_login_at, created_at,
                   qnh_refund_enabled, qnh_profit_enabled, product_enabled, market_enabled,
                   billing_enabled, replenish_enabled, price_enabled, after_sale_enabled,
-                  supplier_enabled, waybill_enabled, replenish_order_enabled, scene_enabled
+                  supplier_enabled, waybill_enabled, replenish_order_enabled, scene_enabled,
+                  glove_enabled, collector_enabled
              FROM app_user WHERE id = ? AND owner_id = ?`, [n, ownerId]
         );
         return rows[0] || null;
@@ -9194,6 +9293,8 @@ const server = http.createServer(async (req, res) => {
         waybillEnabled: !!Number(u.waybill_enabled),
         replenishOrderEnabled: !!Number(u.replenish_order_enabled),
         sceneEnabled: !!Number(u.scene_enabled),
+        gloveEnabled: !!Number(u.glove_enabled),
+        collectorEnabled: !!Number(u.collector_enabled),
         slowmoveEnabled: !!Number(u.slowmove_enabled),
         productSyncEnabled: !!Number(u.product_sync_enabled),
       });
