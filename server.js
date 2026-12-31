@@ -7441,13 +7441,13 @@ const server = http.createServer(async (req, res) => {
         }));
       }
       if (method === 'POST' && p === '/api/collector/create') {
-        const body = await readBody(req); writeGuard();
+        const body = await readBody(req, 9e6); writeGuard();
         const out = await dataCollect.createCollector({ userId: tenantId, body, operator: user.username });
         if (out.ok) await logOp(user, 'collector.create', { tenantId, id: out.id, name: body.name });
         return sendJson(res, out.ok ? 200 : 400, out);
       }
       if (method === 'POST' && p === '/api/collector/update') {
-        const body = await readBody(req); writeGuard();
+        const body = await readBody(req, 9e6); writeGuard();
         const out = await dataCollect.updateCollector({ userId: tenantId, id: body.id, body, operator: user.username });
         if (out.ok) await logOp(user, 'collector.update', { tenantId, id: body.id });
         return sendJson(res, out.ok ? 200 : 400, out);
