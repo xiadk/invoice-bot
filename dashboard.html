@@ -576,18 +576,41 @@
     .m-date-popper .el-date-range-picker__content.is-right { border-left: 0; border-top: 1px solid #e4e4e4; }
   }
 
-  /* 数据采集-场景列表：手机端把表格改成卡片，避免横向滚动 */
+  /* 数据采集（场景列表 / 手套采集时长 / 采集人员）：桌面表格 + 手机卡片（≤768px 隐藏表格、显示卡片） */
   .scene-page .filter-bar { flex-wrap: wrap; gap: 8px; }
   .scene-dlg .wb-img-grid { display:flex;flex-wrap:wrap;gap:8px; }
   .scene-dlg .wb-img { position:relative;width:96px;height:72px;border:1px solid #dcdfe6;border-radius:6px;overflow:hidden;cursor:pointer; }
   .scene-dlg .wb-img img { width:100%;height:100%;object-fit:cover; }
   .scene-dlg .wb-img-del { position:absolute;top:2px;right:2px;background:#f56c6c;color:#fff;border-radius:50%;font-size:12px; padding:1px; }
-  .scene-dlg .wb-qr svg { max-width:100%;height:auto; }
-  @media (max-width: 720px) {
-    /* 手机端：表格横向滚动（列多），分页居中；弹窗铺满宽度 */
-    .scene-page .el-table__body-wrapper { overflow-x:auto; }
-    .scene-page .el-pagination { text-align:center;white-space:normal; }
-    .scene-dlg { width:96% !important; }
+  .scene-dlg .wb-qr svg { max-width:100%;height:100%; }
+  .dc-avatar { width:36px; height:36px; border-radius:6px; object-fit:cover; display:inline-block; vertical-align:middle; background:#f5f7fa; }
+  .dc-avatar-ph { width:36px; height:36px; border-radius:6px; display:inline-flex; align-items:center; justify-content:center; background:#f0f2f5; color:#c0c4cc; font-size:11px; }
+  /* 手机卡片列表：默认隐藏，窄屏显示 */
+  .scene-page .dc-cards { display: none; }
+  .dc-card { background:#fff; border:1px solid #ebeef5; border-radius:10px; padding:12px 12px 10px; margin-bottom:10px; box-shadow:0 1px 2px rgba(0,0,0,.04); }
+  .dc-card-hd { display:flex; align-items:center; justify-content:space-between; gap:8px; padding-bottom:8px; margin-bottom:8px; border-bottom:1px dashed #ebeef5; }
+  .dc-card-title { font-size:15px; font-weight:600; color:#1f2d3d; word-break:break-all; }
+  .dc-card-sub { font-size:12px; color:#909399; flex:0 0 auto; }
+  .dc-kv { display:flex; gap:10px; font-size:13px; line-height:1.8; }
+  .dc-kv > span { flex:0 0 76px; color:#909399; }
+  .dc-kv > b { flex:1 1 auto; min-width:0; font-weight:400; color:#303133; word-break:break-all; }
+  .dc-card-ops { display:flex; gap:8px; margin-top:10px; padding-top:8px; border-top:1px dashed #ebeef5; }
+  .dc-card-ops .el-button { flex:1 1 0; margin-left:0 !important; }
+  .dc-empty { text-align:center; color:#909399; font-size:13px; padding:22px 0; }
+  @media (max-width: 768px) {
+    /* 手机端：筛选条纵向铺满、按钮全宽；表格改卡片；弹窗铺满；分页居中 */
+    .scene-page .filter-bar { display:flex; flex-direction:column; align-items:stretch; gap:8px; }
+    .scene-page .filter-bar > .el-input { width:100% !important; }
+    .scene-page .filter-bar > .el-button { width:100%; margin-left:0 !important; }
+    .scene-page .filter-bar > div { margin-left:0 !important; width:100%; display:flex; flex-wrap:wrap; gap:8px; }
+    .scene-page .filter-bar > div .el-button { flex:1 1 42%; margin-left:0 !important; }
+    .scene-page .filter-bar > .loginid { text-align:left; margin-left:0 !important; }
+    .scene-page .el-table, .scene-page .scene-table { display:none; }
+    .scene-page .dc-cards { display:block; }
+    .scene-page .el-pagination { text-align:center; white-space:normal; padding-left:0; }
+    .scene-dlg, .scene-dlg .el-dialog { width:96% !important; max-width:96vw; }
+    .scene-dlg .el-dialog { margin-top:5vh !important; margin-bottom:12px; }
+    .scene-dlg .el-dialog__body { max-height:70vh; overflow-y:auto; padding:12px 14px; }
   }
 
   /* 窄屏骨架：只把 1180 断点折出的 64px 图标条再收窄，给内容区让宽度；
@@ -3640,6 +3663,27 @@
               </template>
             </el-table-column>
           </el-table>
+          <div class="dc-cards">
+            <div class="dc-card" v-for="p in sc.rows" :key="'sc-' + p.id">
+              <div class="dc-card-hd">
+                <span class="dc-card-title">{{ p.scene_name || '（未填名称）' }}</span>
+                <span class="dc-card-sub">{{ p.scene_no || '—' }}</span>
+              </div>
+              <div class="dc-kv"><span>场景类别</span><b>{{ p.scene_type || '—' }}</b></div>
+              <div class="dc-kv"><span>场景地址</span><b>{{ p.scene_addr || '—' }}</b></div>
+              <div class="dc-kv"><span>采集员</span><b>{{ p.collector || '—' }}</b></div>
+              <div class="dc-kv"><span>电话</span><b>{{ p.phone || '—' }}</b></div>
+              <div class="dc-kv"><span>负责人</span><b>{{ p.owner_name || '未填写' }}</b></div>
+              <div class="dc-kv"><span>照片</span><b>{{ p.image_count }} 张</b></div>
+              <div class="dc-kv"><span>备注</span><b>{{ p.remark || '—' }}</b></div>
+              <div class="dc-card-ops">
+                <el-button size="mini" type="primary" plain @click="openSceneEdit(p)">编辑</el-button>
+                <el-button size="mini" plain @click="editSceneOwnerPrompt(p)">负责人</el-button>
+                <el-button size="mini" type="danger" plain @click="deleteSceneRow(p)">删除</el-button>
+              </div>
+            </div>
+            <div v-if="!sc.rows.length" class="dc-empty">暂无场景数据</div>
+          </div>
           <div style="margin-top:12px;text-align:right">
             <el-pagination background layout="total, prev, pager, next" :total="sc.total"
                            :page-size="sc.size" :current-page="sc.page"
@@ -3701,6 +3745,7 @@
             <span class="loginid" style="margin-left:8px">时长填分钟数，自动显示为「X小时Y分钟」；填姓名可从采集人员带出手机号</span>
             <div style="margin-left:auto;display:flex;gap:8px;flex-wrap:wrap">
               <el-button size="small" type="primary" icon="el-icon-plus" @click="openGloveEdit()">新增记录</el-button>
+              <el-button size="small" type="success" plain icon="el-icon-mobile-phone" @click="openFillLink('glove')">手机填报链接</el-button>
               <el-button size="small" icon="el-icon-download" @click="exportGlove">导出 Excel</el-button>
             </div>
           </div>
@@ -3727,6 +3772,26 @@
               </template>
             </el-table-column>
           </el-table>
+          <div class="dc-cards">
+            <div class="dc-card" v-for="p in gl.rows" :key="'gl-' + p.id">
+              <div class="dc-card-hd">
+                <span class="dc-card-title">{{ p.name || '（未填姓名）' }}</span>
+                <span class="dc-card-sub">{{ p.phone || '' }}</span>
+              </div>
+              <div class="dc-kv"><span>主机</span><b>{{ p.host || '—' }}</b></div>
+              <div class="dc-kv"><span>相机</span><b>{{ p.camera || '—' }}</b></div>
+              <div class="dc-kv"><span>旧手套</span><b>{{ p.old_glove || '—' }}</b></div>
+              <div class="dc-kv"><span>新手套</span><b>{{ p.new_glove || '—' }}</b></div>
+              <div class="dc-kv"><span>录制总时长</span><b>{{ p.recordText || '—' }}</b></div>
+              <div class="dc-kv"><span>有效时长</span><b>{{ p.effectiveText || '—' }}</b></div>
+              <div class="dc-kv"><span>备注</span><b>{{ p.remark || '—' }}</b></div>
+              <div class="dc-card-ops">
+                <el-button size="mini" type="primary" plain @click="openGloveEdit(p)">编辑</el-button>
+                <el-button size="mini" type="danger" plain @click="deleteGloveRow(p)">删除</el-button>
+              </div>
+            </div>
+            <div v-if="!gl.rows.length" class="dc-empty">暂无采集时长记录</div>
+          </div>
           <div style="margin-top:12px;text-align:right">
             <el-pagination background layout="total, prev, pager, next" :total="gl.total"
                            :current-page="gl.page" :page-size="gl.size" @current-change="onGlovePage"></el-pagination>
@@ -3787,6 +3852,7 @@
             <span class="fb-label">采集人员</span>
             <div style="margin-left:auto;display:flex;gap:8px;flex-wrap:wrap">
               <el-button size="small" type="primary" icon="el-icon-plus" @click="openCollectorEdit()">新增人员</el-button>
+              <el-button size="small" type="success" plain icon="el-icon-mobile-phone" @click="openFillLink('collector')">手机填报链接</el-button>
               <el-button size="small" icon="el-icon-download" @click="exportCollector">导出 Excel</el-button>
             </div>
           </div>
@@ -3797,8 +3863,15 @@
             <el-button size="small" @click="loadCollectors">搜索</el-button>
           </div>
           <el-table :data="cp.rows" size="small" border stripe v-loading="cp.loading" class="scene-table">
-            <el-table-column label="姓名" prop="name" min-width="140"></el-table-column>
-            <el-table-column label="手机号码" prop="phone" min-width="160"></el-table-column>
+            <el-table-column label="姓名" prop="name" min-width="120"></el-table-column>
+            <el-table-column label="手机号码" prop="phone" min-width="140"></el-table-column>
+            <el-table-column label="身高(cm)" prop="height" width="92"></el-table-column>
+            <el-table-column label="头像" width="76" align="center">
+              <template slot-scope="p">
+                <img v-if="p.row.avatar" :src="p.row.avatar" class="dc-avatar" @click="previewAvatar(p.row.avatar)">
+                <span v-else class="dc-avatar-ph">无</span>
+              </template>
+            </el-table-column>
             <el-table-column label="创建时间" prop="created_at" min-width="170"></el-table-column>
             <el-table-column label="操作" width="120" fixed="right">
               <template slot-scope="p">
@@ -3807,12 +3880,42 @@
               </template>
             </el-table-column>
           </el-table>
+          <div class="dc-cards">
+            <div class="dc-card" v-for="p in cp.rows" :key="'cp-' + p.id">
+              <div class="dc-card-hd">
+                <span class="dc-card-title" style="display:flex;align-items:center;gap:8px">
+                  <img v-if="p.avatar" :src="p.avatar" class="dc-avatar" @click="previewAvatar(p.avatar)">
+                  <span v-else class="dc-avatar-ph">无</span>
+                  {{ p.name || '（未填姓名）' }}
+                </span>
+                <span class="dc-card-sub">#{{ p.id }}</span>
+              </div>
+              <div class="dc-kv"><span>手机号码</span><b>{{ p.phone || '—' }}</b></div>
+              <div class="dc-kv"><span>身高(cm)</span><b>{{ p.height == null ? '—' : p.height }}</b></div>
+              <div class="dc-kv"><span>创建时间</span><b>{{ p.created_at || '—' }}</b></div>
+              <div class="dc-card-ops">
+                <el-button size="mini" type="primary" plain @click="openCollectorEdit(p)">编辑</el-button>
+                <el-button size="mini" type="danger" plain @click="deleteCollectorRow(p)">删除</el-button>
+              </div>
+            </div>
+            <div v-if="!cp.rows.length" class="dc-empty">暂无采集人员</div>
+          </div>
         </el-card>
         <el-dialog title="采集人员" :visible.sync="cp.dlg.visible" width="480px"
                    :close-on-click-modal="false" class="scene-dlg">
           <el-form label-width="96px" size="small">
             <el-form-item label="姓名"><el-input v-model="cp.dlg.name" placeholder="必填"></el-input></el-form-item>
             <el-form-item label="手机号码"><el-input v-model="cp.dlg.phone"></el-input></el-form-item>
+            <el-form-item label="身高(cm)"><el-input v-model="cp.dlg.height" type="number" min="1" max="300" placeholder="选填，整数厘米，如 175"></el-input></el-form-item>
+            <el-form-item label="头像">
+              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+                <img v-if="cp.dlg.avatar" :src="cp.dlg.avatar" class="dc-avatar" style="width:64px;height:64px">
+                <span v-else class="dc-avatar-ph" style="width:64px;height:64px">未上传</span>
+                <input ref="cpAvatarFile" type="file" accept="image/*" style="display:none" @change="onCollectorAvatarFile">
+                <el-button size="mini" icon="el-icon-upload2" @click="$refs.cpAvatarFile && $refs.cpAvatarFile.click()">选择头像</el-button>
+                <el-button size="mini" v-if="cp.dlg.avatar" @click="clearCollectorAvatar">移除</el-button>
+              </div>
+            </el-form-item>
           </el-form>
           <span slot="footer">
             <el-button size="small" @click="cp.dlg.visible = false">取消</el-button>
@@ -3820,6 +3923,23 @@
           </span>
         </el-dialog>
       </div>
+
+      <!-- 数据采集 · 手机填报链接弹窗（10 分钟有效，免登录提交） -->
+      <el-dialog :title="fillDlg.kind === 'glove' ? '手套采集时长 · 手机填报链接' : '采集人员 · 手机填报链接'"
+                 :visible.sync="fillDlg.visible" width="420px" :close-on-click-modal="false"
+                 class="scene-dlg" @close="stopFillLink">
+        <div v-if="fillDlg.link" style="text-align:center">
+          <div class="wb-qr" style="margin:0 auto 10px" v-html="fillDlg.qr"></div>
+          <div style="font-size:13px;color:#606266;line-height:1.7">
+            手机扫码免登录填写，剩余 <b>{{ fillDlg.leftSec }}</b> 秒（10 分钟内有效）<br>
+            可多人多次提交，提交后列表自动刷新
+          </div>
+          <div style="margin-top:10px">
+            <el-button size="mini" type="primary" plain @click="copyFillLink">复制链接</el-button>
+          </div>
+        </div>
+        <div v-else style="text-align:center;color:#909399;padding:20px 0">正在生成链接…</div>
+      </el-dialog>
 
       <!-- ══════════ 供应商管理（v0.3.0，按「菜单权限」开放） ══════════ -->
       <div v-show="page === 'supplier'" id="page-supplier">
@@ -6380,8 +6500,10 @@ const vm = new Vue({
       },
       cp: {
         rows: [], total: 0, keyword: '', loading: false,
-        dlg: { visible: false, id: null, saving: false, name: '', phone: '' },
+        dlg: { visible: false, id: null, saving: false, name: '', phone: '', height: '', avatar: '', avatarData: '', avatarClear: false },
       },
+      // 数据采集 · 手机填报链接（10 分钟有效，免登录；kind=collector/glove）
+      fillDlg: { visible: false, kind: 'collector', link: '', qr: '', leftSec: 0, timer: null, poll: null },
       users: [], newUser: { username: '', company: '', password: '', role: 'user', taxNo: '', email: '', note: '', brandId: 1, expiryMode: '1m', expiresAt: '' },
       signupApplies: [], // 注册申请（登录页自助提交，超管只读）
       // 品牌方（商品数据按品牌方共享）：列表 + 管理弹框
@@ -8522,7 +8644,7 @@ const vm = new Vue({
       }
       d.saving = true;
       try {
-        const out = await this.api(d.id ? '/api/glove/update' : '/api/glove/create', {
+        const out = await this.dcPost(d.id ? '/api/glove/update' : '/api/glove/create', {
           id: d.id, name: d.name, phone: d.phone, host: d.host, camera: d.camera,
           old_glove: d.old_glove, new_glove: d.new_glove,
           record_minutes: d.record_minutes, effective_minutes: d.effective_minutes, remark: d.remark,
@@ -8534,7 +8656,7 @@ const vm = new Vue({
     },
     async deleteGloveRow(row) {
       await this.$confirm('确定删除「' + (row.name || row.id) + '」这条采集时长记录？', '提示', { type: 'warning' });
-      const out = await this.api('/api/glove/delete', { id: row.id });
+      const out = await this.dcPost('/api/glove/delete', { id: row.id });
       if (out && out.ok) { this.$message.success('已删除'); this.loadGloves(); }
       else this.$message.error((out && out.error) || '删除失败');
     },
@@ -8564,24 +8686,54 @@ const vm = new Vue({
       Object.assign(this.cp.dlg, {
         visible: true, id: row ? row.id : null, saving: false,
         name: row ? row.name || '' : '', phone: row ? row.phone || '' : '',
+        height: row && row.height != null ? String(row.height) : '',
+        avatar: row ? row.avatar || '' : '', avatarData: '', avatarClear: false,
       });
+    },
+    previewAvatar(url) { if (url) window.open(url, '_blank'); },
+    async onCollectorAvatarFile(e) {
+      const f = (e.target && e.target.files && e.target.files[0]) || null;
+      if (e.target) e.target.value = '';
+      if (!f) return;
+      if (!/^image\//i.test(f.type || '')) { this.$message.warning('只支持图片文件'); return; }
+      try {
+        const dataUrl = await this.compressAfImage(f);
+        this.cp.dlg.avatarData = dataUrl;
+        this.cp.dlg.avatar = dataUrl;
+        this.cp.dlg.avatarClear = false;
+      } catch (err) { this.$message.error('头像处理失败：' + (err.message || err)); }
+    },
+    clearCollectorAvatar() {
+      const d = this.cp.dlg;
+      d.avatar = ''; d.avatarData = ''; d.avatarClear = !!d.id;
     },
     async saveCollector() {
       const d = this.cp.dlg;
       if (!String(d.name || '').trim()) { this.$message.warning('请填写姓名'); return; }
+      const hs = String(d.height == null ? '' : d.height).trim();
+      if (hs && !/^\d{1,3}$/.test(hs)) { this.$message.warning('身高请填写整数厘米（如 175）'); return; }
+      if (hs && (Number(hs) < 1 || Number(hs) > 300)) { this.$message.warning('身高范围请填 1–300 之间的整数厘米'); return; }
       d.saving = true;
       try {
-        const out = await this.api(d.id ? '/api/collector/update' : '/api/collector/create', {
-          id: d.id, name: d.name, phone: d.phone,
+        const out = await this.dcPost(d.id ? '/api/collector/update' : '/api/collector/create', {
+          id: d.id, name: d.name, phone: d.phone, height: hs,
         });
-        if (out && out.ok) { this.$message.success('已保存'); d.visible = false; this.loadCollectors(); }
-        else this.$message.error((out && out.error) || '保存失败');
+        if (!out || !out.ok) { this.$message.error((out && out.error) || '保存失败'); return; }
+        const cid = d.id || out.id;
+        if (d.avatarData) {
+          const a = await this.dcPost('/api/collector/avatar', { id: cid, image: d.avatarData });
+          if (!a || !a.ok) this.$message.warning('人员已保存，但头像上传失败：' + ((a && a.error) || ''));
+        } else if (d.avatarClear && d.id) {
+          const a = await this.dcPost('/api/collector/avatar', { id: cid, image: '' });
+          if (!a || !a.ok) this.$message.warning('人员已保存，但头像移除失败');
+        }
+        this.$message.success('已保存'); d.visible = false; this.loadCollectors();
       } catch (e) { this.$message.error('保存失败：' + (e.message || e)); }
       finally { d.saving = false; }
     },
     async deleteCollectorRow(row) {
       await this.$confirm('确定删除采集人员「' + (row.name || row.id) + '」？', '提示', { type: 'warning' });
-      const out = await this.api('/api/collector/delete', { id: row.id });
+      const out = await this.dcPost('/api/collector/delete', { id: row.id });
       if (out && out.ok) { this.$message.success('已删除'); this.loadCollectors(); }
       else this.$message.error((out && out.error) || '删除失败');
     },
@@ -8595,6 +8747,65 @@ const vm = new Vue({
         document.body.appendChild(a); a.click(); document.body.removeChild(a);
         setTimeout(() => URL.revokeObjectURL(a.href), 1000);
       } catch (e) { this.$message.error('导出失败：' + (e.message || e)); }
+    },
+    /** 数据采集模块统一 POST JSON 封装 */
+    dcPost(path, body) {
+      return this.api(path, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body || {}),
+      });
+    },
+    // —— 数据采集 · 10 分钟免登录填报链接（采集人员 / 手套采集时长）——
+    async openFillLink(kind) {
+      const d = this.fillDlg;
+      this.stopFillLink();
+      Object.assign(d, { visible: true, kind: kind === 'glove' ? 'glove' : 'collector', link: '', qr: '', leftSec: 0 });
+      try {
+        const r = await this.api(kind === 'glove' ? '/api/glove/fill-link' : '/api/collector/fill-link', {
+          method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}',
+        });
+        if (!r || !r.ok) { this.$message.error((r && r.error) || '生成填报链接失败'); d.visible = false; return; }
+        d.link = r.link || '';
+        d.leftSec = Number(r.ttl) || 600;
+        d.qr = this.qrSvg(d.link);
+        d.timer = setInterval(() => {
+          d.leftSec = Math.max(0, (Number(d.leftSec) || 0) - 1);
+          if (d.leftSec <= 0) this.stopFillLink();
+        }, 1000);
+        // 弹窗打开期间每 3 秒静默刷新列表，手机提交后电脑上自动出现
+        d.poll = setInterval(async () => {
+          try {
+            if (d.kind === 'glove') {
+              const res = await this.api('/api/glove/list?page=' + this.gl.page + '&size=' + this.gl.size
+                + '&keyword=' + encodeURIComponent(this.gl.keyword || ''));
+              if (res && res.ok) { this.gl.rows = res.rows || []; this.gl.total = Number(res.total) || 0; }
+            } else {
+              const res = await this.api('/api/collector/list'
+                + (this.cp.keyword ? '?keyword=' + encodeURIComponent(this.cp.keyword) : ''));
+              if (res && res.ok) {
+                this.cp.rows = res.rows || []; this.cp.total = Number(res.total) || 0;
+                if (!this.cp.keyword) this.gl.people = res.rows || [];
+              }
+            }
+          } catch (e) { /* 轮询失败静默 */ }
+        }, 3000);
+      } catch (e) { this.$message.error('生成填报链接失败：' + (e.message || e)); d.visible = false; }
+    },
+    stopFillLink() {
+      const d = this.fillDlg;
+      if (d.timer) { clearInterval(d.timer); d.timer = null; }
+      if (d.poll) { clearInterval(d.poll); d.poll = null; }
+    },
+    copyFillLink() {
+      const txt = this.fillDlg.link || '';
+      if (!txt) return;
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(txt).then(() => this.$message.success('链接已复制')).catch(() => this.$message.warning('复制失败，请手动选中'));
+        return;
+      }
+      const ta = document.createElement('textarea'); ta.value = txt; document.body.appendChild(ta); ta.select();
+      try { document.execCommand('copy'); this.$message.success('链接已复制'); } catch (e) { this.$message.warning('复制失败，请手动选中'); }
+      document.body.removeChild(ta);
     },
     // ══════ 数据采集 · 场景列表（2026-12-21）══════
     async loadScenes() {
@@ -8688,6 +8899,21 @@ const vm = new Vue({
         this.$message.success('已删除');
         this.loadScenes();
       } catch (e) { this.$message.error('删除失败：' + (e.message || e)); }
+    },
+    async editSceneOwnerPrompt(row) {
+      try {
+        const res = await this.$prompt('请输入负责人名称', '修改负责人', {
+          inputValue: row.owner_name || '', confirmButtonText: '保存', cancelButtonText: '取消',
+        });
+        const name = String((res && res.value) == null ? '' : res.value).trim();
+        const d = await this.api('/api/scene/owner', {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ id: row.id, ownerName: name }),
+        });
+        if (!d || !d.ok) { this.$message.error((d && d.error) || '修改失败'); return; }
+        row.owner_name = d.ownerName || '';
+        this.$message.success('负责人已更新');
+      } catch (e) { /* 用户取消 */ }
     },
     async saveSceneOwner(row) {
       const name = this.sc.ownerDraft[row.id];

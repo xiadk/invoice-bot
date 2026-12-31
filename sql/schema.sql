@@ -1003,9 +1003,31 @@ CREATE TABLE IF NOT EXISTS `collector_person` (
   `user_id`    INT           NOT NULL DEFAULT 1   COMMENT '数据归属用户（与 glove_duration 一致）',
   `name`       VARCHAR(128)  NOT NULL DEFAULT ''  COMMENT '姓名',
   `phone`      VARCHAR(64)   NOT NULL DEFAULT ''  COMMENT '手机号码',
+  `height`     INT           DEFAULT NULL         COMMENT '身高（cm，整数）',
+  `avatar_key` VARCHAR(512)  NOT NULL DEFAULT ''  COMMENT '头像七牛 object_key（展示时签名）',
   `created_by` VARCHAR(64)   DEFAULT NULL         COMMENT '创建人登录账号',
   `created_at` DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
   KEY `idx_cp_user` (`user_id`, `id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   COMMENT='数据采集-采集人员名单';
+
+-- ============================================================================
+-- 表 5.13: dc_fill_token —— 数据采集免登录填报临时令牌（2026-12-31b）
+--   登录后生成 10 分钟有效的链接：手机打开 m-fill.html 免登录提交
+--   采集人员（kind=collector）或手套采集时长（kind=glove）。token 只能提交，
+--   读不到任何已有数据；kind 隔离用途，过期即废。
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS `dc_fill_token` (
+  `token`      CHAR(32)      NOT NULL             COMMENT '32 位十六进制随机串（URL 里带 ?t=）',
+  `user_id`    INT           NOT NULL DEFAULT 1   COMMENT '数据归属用户（= 生成链接的人所属主体）',
+  `kind`       VARCHAR(16)   NOT NULL DEFAULT ''  COMMENT 'collector=采集人员填报；glove=手套采集时长填报',
+  `created_by` VARCHAR(64)   DEFAULT NULL         COMMENT '生成链接的人（登录账号）',
+  `expires_at` DATETIME      NOT NULL             COMMENT '失效时间（生成后 10 分钟）',
+  `used_count` INT           NOT NULL DEFAULT 0   COMMENT '已成功提交次数（仅统计）',
+  `created_at` DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`token`),
+  KEY `idx_dft_expire` (`expires_at`),
+  KEY `idx_dft_user` (`user_id`, `created_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  COMMENT='数据采集免登录填报临时令牌（10 分钟有效）';
