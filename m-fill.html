@@ -7,6 +7,7 @@
 <title>数据采集填报</title>
 <style>
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  [hidden] { display: none !important; }
   :root { --bg:#f5f7fa; --card:#fff; --text:#1f2d3d; --text2:#7b8794; --line:#e4e7ed;
           --pri:#409eff; --ok:#52c41a; --err:#f56c6c; }
   html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text);
@@ -93,11 +94,11 @@
           <input id="height" type="number" inputmode="numeric" min="1" max="300" step="1" placeholder="选填，整数厘米，如 175">
         </label>
         <div class="fld">
-          <span class="lb">头像（现场拍照上传，选填）</span>
+          <span class="lb">头像（现场拍照上传）<i>*</i></span>
           <input type="file" id="avatarFile" accept="image/*" hidden>
           <div class="avatar-row">
             <div class="avatar-box" id="avatarBox">
-              <span id="avatarTip">未选择</span>
+              <span id="avatarTip">必传</span>
               <img id="avatarImg" alt="" hidden>
               <button type="button" class="del" id="avatarDel" hidden>×</button>
             </div>
@@ -105,7 +106,7 @@
               <button type="button" class="btn-ghost" id="avatarPick">拍照 / 选择头像</button>
             </div>
           </div>
-          <div class="hint">头像会自动压缩后上传，单张不超过 5MB。</div>
+          <div class="hint">头像必传，会自动压缩后上传，单张不超过 5MB。</div>
         </div>
       </div>
 
@@ -271,9 +272,10 @@
       var hs = String($('height').value || '').trim();
       if (hs && !/^\d{1,3}$/.test(hs)) { say('身高请填写整数厘米（如 175）', ''); $('height').focus(); return; }
       if (hs && (Number(hs) < 1 || Number(hs) > 300)) { say('身高范围请填 1–300 之间的整数厘米', ''); $('height').focus(); return; }
+      if (!avatarData) { say('请上传头像（现场拍照）', ''); $('avatarBox').scrollIntoView({ block: 'center' }); return; }
       payload.phone = phone;
       if (hs) payload.height = hs;
-      if (avatarData) payload.avatar = avatarData;
+      payload.avatar = avatarData;
     } else {
       var rm = String($('recordMinutes').value || '').trim();
       if (rm && !/^\d+$/.test(rm)) { say('录制总时长请填写非负整数分钟（如 166）', ''); $('recordMinutes').focus(); return; }
