@@ -1949,6 +1949,37 @@ async function migrate(conn, dbName) {
       "  COMMENT='数据采集-采集人员名单'"
     );
   }
+  // 采集人员：身高（cm 整数）与头像（七牛 key）—— 2026-12-31b
+  if (await tableExists('collector_person')) {
+    if (!(await colExists('collector_person', 'height'))) {
+      await q("ALTER TABLE `collector_person` ADD COLUMN `height` INT DEFAULT NULL "
+        + "COMMENT '身高（cm，整数）' AFTER `phone`");
+    }
+    if (!(await colExists('collector_person', 'avatar_key'))) {
+      await q("ALTER TABLE `collector_person` ADD COLUMN `avatar_key` VARCHAR(512) NOT NULL DEFAULT '' "
+        + "COMMENT '头像七牛 object_key（展示时签名）' AFTER `height`");
+    }
+  }
+  // 数据采集免登录填报临时令牌（2026-12-31b）：10 分钟有效，kind 区分用途
+  //   collector=采集人员填报；glove=手套采集时长填报。独立于 waybill_upload_token，
+  //   避免填报链接被当成图片上传凭证使用。
+  if (!(await tableExists('dc_fill_token'))) {
+    await q(
+      'CREATE TABLE `dc_fill_token` (' +
+      '  `token`      CHAR(32)      NOT NULL,' +
+      "  `user_id`    INT           NOT NULL DEFAULT 1   COMMENT '数据归属用户（= 生成链接的人所属主体）'," +
+      "  `kind`       VARCHAR(16)   NOT NULL DEFAULT ''  COMMENT 'collector=采集人员填报；glove=手套采集时长填报'," +
+      "  `created_by` VARCHAR(64)   DEFAULT NULL         COMMENT '生成链接的人（登录账号）'," +
+      "  `expires_at` DATETIME      NOT NULL             COMMENT '失效时间（生成后 10 分钟）'," +
+      "  `used_count` INT           NOT NULL DEFAULT 0   COMMENT '已成功提交次数（仅统计）'," +
+      '  `created_at` DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,' +
+      '  PRIMARY KEY (`token`),' +
+      '  KEY `idx_dft_expire` (`expires_at`),' +
+      '  KEY `idx_dft_user` (`user_id`, `created_at`)' +
+      ') ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci' +
+      "  COMMENT='数据采集免登录填报临时令牌（10 分钟有效）'"
+    );
+  }
 
   // ── 货单开票状态（v0.3.6）──
   //   列表页「图片」右边展示，点击可切换。历史数据一律默认 0（未开票）。

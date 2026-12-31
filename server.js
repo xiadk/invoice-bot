@@ -4335,6 +4335,9 @@ const server = http.createServer(async (req, res) => {
     // 手机扫码上传页（v0.3.0）：**不需要登录**，凭证是 URL 里的 5 分钟一次性令牌。
     // 扫码的人多半是仓库/司机，没有账号；所以这里刻意放在鉴权之前，且只暴露上传能力。
     if (method === 'GET' && (p === '/m-upload' || p === '/m-upload.html')) return sendHtml(res, 'm-upload.html');
+    // 数据采集免登录填报页（2026-12-31b）：**不需要登录**，凭据是 URL 里 10 分钟有效的令牌。
+    // 现场采集人员在手机上填姓名/手机号/身高/头像（k=collector）或手套采集数据（k=glove）。
+    if (method === 'GET' && (p === '/m-fill' || p === '/m-fill.html')) return sendHtml(res, 'm-fill.html');
     // 线下催收手机页（v0.3.38）：**不需要登录**，凭据是 URL 里 7 天有效的签名令牌。
     // 扫码的人多半是老板/业务员本人的手机，未在看板登录过；令牌只读、只覆盖一个商家。
     // v0.3.40 起短链走 /c/<令牌>（老链接 /m-collect?t=... 继续可用，已验证过的 7 天链接不作废）。
@@ -4408,6 +4411,26 @@ const server = http.createServer(async (req, res) => {
           ip: String(req.headers['x-forwarded-for'] || '').split(',')[0].trim()
             || (req.socket && req.socket.remoteAddress) || '',
         });
+        return sendJson(res, out.ok ? 200 : 400, out);
+      }
+    }
+    // 数据采集-免登录填报（2026-12-31b）：token 即凭证，10 分钟有效，kind 隔离用途；
+    // 只能提交一条采集人员 / 手套采集记录，读不到任何已有数据。
+    if (p === '/api/pub/dc-fill') {
+      if (method === 'GET') {
+        const s = await dataCollect.fillSession(url.searchParams.get('t') || '', url.searchParams.get('k') || '');
+        if (!s.ok) return sendJson(res, 200, s);
+        return sendJson(res, 200, { ok: true, kind: s.kind, leftSec: s.leftSec });
+      }
+      if (method === 'POST') {
+        const body = await readBody(req, 9e6);
+        const ip = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim()
+          || (req.socket && req.socket.remoteAddress) || '';
+        const tk = url.searchParams.get('t') || body.t || '';
+        const kind = url.searchParams.get('k') || body.k || '';
+        const out = kind === 'glove'
+          ? await dataCollect.submitGloveFill({ token: tk, body, ip })
+          : await dataCollect.submitCollectorFill({ token: tk, body, ip });
         return sendJson(res, out.ok ? 200 : 400, out);
       }
     }
@@ -7398,6 +7421,13 @@ const server = http.createServer(async (req, res) => {
         const out = await dataCollect.exportGloves({ userId: tenantId });
         return sendDataCollectXls(out, '手套采集时长', 'glove.export', { rows: out.rows.length });
       }
+      if (method === 'POST' && p === '/api/glove/fill-link') {
+        const body = await readBody(req); writeGuard();
+        const out = await dataCollect.createFillToken({ userId: tenantId, kind: 'glove', operator: user.username });
+        if (!out.ok) return sendJson(res, 400, out);
+        await logOp(user, 'glove.fill_link', { tenantId });
+        return sendJson(res, 200, Object.assign(out, { link: serverUrlOf(req) + '/m-fill?t=' + out.token + '&k=glove' }));
+      }
       return sendJson(res, 404, { error: '未知的手套采集时长接口' });
     }
 
@@ -7431,6 +7461,21 @@ const server = http.createServer(async (req, res) => {
       if (method === 'GET' && p === '/api/collector/export') {
         const out = await dataCollect.exportCollectors({ userId: tenantId });
         return sendDataCollectXls(out, '采集人员', 'collector.export', { rows: out.rows.length });
+      }
+      if (method === 'POST' && p === '/api/collector/fill-link') {
+        const body = await readBody(req); writeGuard();
+        const out = await dataCollect.createFillToken({ userId: tenantId, kind: 'collector', operator: user.username });
+        if (!out.ok) return sendJson(res, 400, out);
+        await logOp(user, 'collector.fill_link', { tenantId });
+        return sendJson(res, 200, Object.assign(out, { link: serverUrlOf(req) + '/m-fill?t=' + out.token + '&k=collector' }));
+      }
+      if (method === 'POST' && p === '/api/collector/avatar') {
+        const body = await readBody(req, 9e6); writeGuard();
+        const out = await dataCollect.setCollectorAvatar({
+          userId: tenantId, id: body.id, dataUrl: body.image || body.avatar || '',
+        });
+        if (out.ok) await logOp(user, 'collector.avatar', { tenantId, id: body.id });
+        return sendJson(res, out.ok ? 200 : 400, out);
       }
       return sendJson(res, 404, { error: '未知的采集人员接口' });
     }
