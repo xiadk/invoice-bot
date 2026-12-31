@@ -3693,6 +3693,134 @@
         </span>
       </el-dialog>
 
+      <!-- ══════════ 数据采集 · 手套采集时长（2026-12-31，独立菜单开关，手机响应式）══════════ -->
+      <div v-show="page === 'glove'" id="page-glove" class="scene-page">
+        <el-card shadow="never" class="section-card">
+          <div class="filter-bar">
+            <span class="fb-label">手套采集时长</span>
+            <span class="loginid" style="margin-left:8px">时长填分钟数，自动显示为「X小时Y分钟」；填姓名可从采集人员带出手机号</span>
+            <div style="margin-left:auto;display:flex;gap:8px;flex-wrap:wrap">
+              <el-button size="small" type="primary" icon="el-icon-plus" @click="openGloveEdit()">新增记录</el-button>
+              <el-button size="small" icon="el-icon-download" @click="exportGlove">导出 Excel</el-button>
+            </div>
+          </div>
+          <div class="filter-bar" style="margin-top:6px">
+            <el-input v-model="gl.keyword" size="small" style="width:260px" clearable
+                      placeholder="姓名 / 手机号码 / 主机 / 相机 / 手套号 / 备注"
+                      @keyup.enter.native="loadGloves" @clear="loadGloves"></el-input>
+            <el-button size="small" @click="loadGloves">搜索</el-button>
+          </div>
+          <el-table :data="gl.rows" size="small" border stripe v-loading="gl.loading" class="scene-table">
+            <el-table-column label="姓名" prop="name" width="100"></el-table-column>
+            <el-table-column label="手机号码" prop="phone" width="130"></el-table-column>
+            <el-table-column label="主机" prop="host" width="90"></el-table-column>
+            <el-table-column label="相机" prop="camera" width="90"></el-table-column>
+            <el-table-column label="旧手套" prop="old_glove" width="100"></el-table-column>
+            <el-table-column label="新手套" prop="new_glove" width="100"></el-table-column>
+            <el-table-column label="录制总时长" prop="recordText" width="120"></el-table-column>
+            <el-table-column label="有效时长" prop="effectiveText" width="110"></el-table-column>
+            <el-table-column label="备注" prop="remark" min-width="160"></el-table-column>
+            <el-table-column label="操作" width="110" fixed="right">
+              <template slot-scope="p">
+                <el-button type="text" size="mini" @click="openGloveEdit(p.row)">编辑</el-button>
+                <el-button type="text" size="mini" style="color:#f56c6c" @click="deleteGloveRow(p.row)">删除</el-button>
+              </template>
+            </el-table-column>
+          </el-table>
+          <div style="margin-top:12px;text-align:right">
+            <el-pagination background layout="total, prev, pager, next" :total="gl.total"
+                           :current-page="gl.page" :page-size="gl.size" @current-change="onGlovePage"></el-pagination>
+          </div>
+        </el-card>
+        <el-dialog title="手套采集时长" :visible.sync="gl.dlg.visible" width="680px"
+                   :close-on-click-modal="false" class="scene-dlg">
+          <el-form label-width="96px" size="small">
+            <el-row :gutter="10">
+              <el-col :xs="24" :sm="12">
+                <el-form-item label="姓名">
+                  <el-autocomplete v-model="gl.dlg.name" :fetch-suggestions="queryCollector"
+                                   @select="onPickCollector" placeholder="输入或从采集人员选择"
+                                   style="width:100%" clearable></el-autocomplete>
+                </el-form-item>
+              </el-col>
+              <el-col :xs="24" :sm="12">
+                <el-form-item label="手机号码"><el-input v-model="gl.dlg.phone"></el-input></el-form-item>
+              </el-col>
+            </el-row>
+            <el-row :gutter="10">
+              <el-col :xs="24" :sm="12"><el-form-item label="主机"><el-input v-model="gl.dlg.host"></el-input></el-form-item></el-col>
+              <el-col :xs="24" :sm="12"><el-form-item label="相机"><el-input v-model="gl.dlg.camera"></el-input></el-form-item></el-col>
+            </el-row>
+            <el-row :gutter="10">
+              <el-col :xs="24" :sm="12"><el-form-item label="旧手套"><el-input v-model="gl.dlg.old_glove"></el-input></el-form-item></el-col>
+              <el-col :xs="24" :sm="12"><el-form-item label="新手套"><el-input v-model="gl.dlg.new_glove"></el-input></el-form-item></el-col>
+            </el-row>
+            <el-row :gutter="10">
+              <el-col :xs="24" :sm="12">
+                <el-form-item label="录制总时长">
+                  <el-input v-model="gl.dlg.record_minutes" type="number" min="0" placeholder="分钟，如 166">
+                    <template slot="append">{{ glRecordPreview }}</template>
+                  </el-input>
+                </el-form-item>
+              </el-col>
+              <el-col :xs="24" :sm="12">
+                <el-form-item label="有效时长">
+                  <el-input v-model="gl.dlg.effective_minutes" type="number" min="0" placeholder="分钟">
+                    <template slot="append">{{ glEffectivePreview }}</template>
+                  </el-input>
+                </el-form-item>
+              </el-col>
+            </el-row>
+            <el-form-item label="备注"><el-input v-model="gl.dlg.remark" type="textarea" :rows="2"></el-input></el-form-item>
+          </el-form>
+          <span slot="footer">
+            <el-button size="small" @click="gl.dlg.visible = false">取消</el-button>
+            <el-button size="small" type="primary" :loading="gl.dlg.saving" @click="saveGlove">保存</el-button>
+          </span>
+        </el-dialog>
+      </div>
+
+      <!-- ══════════ 数据采集 · 采集人员（2026-12-31，独立菜单开关，手机响应式）══════════ -->
+      <div v-show="page === 'collector'" id="page-collector" class="scene-page">
+        <el-card shadow="never" class="section-card">
+          <div class="filter-bar">
+            <span class="fb-label">采集人员</span>
+            <div style="margin-left:auto;display:flex;gap:8px;flex-wrap:wrap">
+              <el-button size="small" type="primary" icon="el-icon-plus" @click="openCollectorEdit()">新增人员</el-button>
+              <el-button size="small" icon="el-icon-download" @click="exportCollector">导出 Excel</el-button>
+            </div>
+          </div>
+          <div class="filter-bar" style="margin-top:6px">
+            <el-input v-model="cp.keyword" size="small" style="width:240px" clearable
+                      placeholder="姓名 / 手机号码"
+                      @keyup.enter.native="loadCollectors" @clear="loadCollectors"></el-input>
+            <el-button size="small" @click="loadCollectors">搜索</el-button>
+          </div>
+          <el-table :data="cp.rows" size="small" border stripe v-loading="cp.loading" class="scene-table">
+            <el-table-column label="姓名" prop="name" min-width="140"></el-table-column>
+            <el-table-column label="手机号码" prop="phone" min-width="160"></el-table-column>
+            <el-table-column label="创建时间" prop="created_at" min-width="170"></el-table-column>
+            <el-table-column label="操作" width="120" fixed="right">
+              <template slot-scope="p">
+                <el-button type="text" size="mini" @click="openCollectorEdit(p.row)">编辑</el-button>
+                <el-button type="text" size="mini" style="color:#f56c6c" @click="deleteCollectorRow(p.row)">删除</el-button>
+              </template>
+            </el-table-column>
+          </el-table>
+        </el-card>
+        <el-dialog title="采集人员" :visible.sync="cp.dlg.visible" width="480px"
+                   :close-on-click-modal="false" class="scene-dlg">
+          <el-form label-width="96px" size="small">
+            <el-form-item label="姓名"><el-input v-model="cp.dlg.name" placeholder="必填"></el-input></el-form-item>
+            <el-form-item label="手机号码"><el-input v-model="cp.dlg.phone"></el-input></el-form-item>
+          </el-form>
+          <span slot="footer">
+            <el-button size="small" @click="cp.dlg.visible = false">取消</el-button>
+            <el-button size="small" type="primary" :loading="cp.dlg.saving" @click="saveCollector">保存</el-button>
+          </span>
+        </el-dialog>
+      </div>
+
       <!-- ══════════ 供应商管理（v0.3.0，按「菜单权限」开放） ══════════ -->
       <div v-show="page === 'supplier'" id="page-supplier">
         <el-card shadow="never" class="section-card">
@@ -6240,6 +6368,20 @@ const vm = new Vue({
           token: '', link: '', qr: '', leftSec: 0, polling: null,
         },
       },
+      // 数据采集-手套采集时长 / 采集人员（2026-12-31）
+      gl: {
+        rows: [], total: 0, page: 1, size: 50, keyword: '', loading: false,
+        people: [],
+        dlg: {
+          visible: false, id: null, saving: false,
+          name: '', phone: '', host: '', camera: '', old_glove: '', new_glove: '',
+          record_minutes: '', effective_minutes: '', remark: '',
+        },
+      },
+      cp: {
+        rows: [], total: 0, keyword: '', loading: false,
+        dlg: { visible: false, id: null, saving: false, name: '', phone: '' },
+      },
       users: [], newUser: { username: '', company: '', password: '', role: 'user', taxNo: '', email: '', note: '', brandId: 1, expiryMode: '1m', expiresAt: '' },
       signupApplies: [], // 注册申请（登录页自助提交，超管只读）
       // 品牌方（商品数据按品牌方共享）：列表 + 管理弹框
@@ -6274,6 +6416,8 @@ const vm = new Vue({
         { key: 'supplier', label: '供应商管理', field: 'supplierEnabled', tip: '维护供应商字典（名称/备注），货单里的供应商从这里选' },
         { key: 'waybill', label: '货单管理', field: 'waybillEnabled', tip: '新增/查看/删除采购货单，手机扫码上传货单图片' },
         { key: 'scene', label: '场景列表', field: 'sceneEnabled', tip: '数据采集：场景信息 + 任意张照片，手机扫码/粘贴上传，导出不含负责人' },
+        { key: 'glove', label: '手套采集时长', field: 'gloveEnabled', tip: '数据采集：姓名/手机号/主机/相机/旧手套/新手套/录制总时长/有效时长/备注，时长按分钟录入自动格式化' },
+        { key: 'collector', label: '采集人员', field: 'collectorEnabled', tip: '数据采集：维护采集人员姓名与手机号码，手套采集时长可从这里带出手机号' },
         { key: 'replenishOrder', label: '补货单管理', field: 'replenishOrderEnabled', tip: '补货建议生成的采购单在这里对账，关联同供应商货单看金额差异' },
         { key: 'staff', label: '员工管理', field: 'staffEnabled', tip: '给本账号建员工、分配菜单（只有超级管理员能给主体账号开通）' },
       ],
@@ -6423,6 +6567,8 @@ const vm = new Vue({
         ].filter(Boolean) },
         { title: '数据采集', items: [
           this.canScene ? { key: 'scene', label: '场景列表', icon: 'el-icon-camera-solid' } : null,
+          this.canGlove ? { key: 'glove', label: '手套采集时长', icon: 'el-icon-timer' } : null,
+          this.canCollector ? { key: 'collector', label: '采集人员', icon: 'el-icon-user' } : null,
         ].filter(Boolean) },
         { title: '系统', items: [
           this.canStaff ? { key: 'staff', label: '员工管理', icon: 'el-icon-user-solid' } : null,
@@ -6537,6 +6683,10 @@ const vm = new Vue({
     canWaybill() { return !!(this.me && (this.me.role === 'admin' || this.me.waybillEnabled)); },
     // 数据采集-场景列表（2026-12-21，独立菜单开关，超管恒可见）
     canScene() { return !!(this.me && (this.me.role === 'admin' || this.me.sceneEnabled)); },
+    canGlove() { return !!(this.me && (this.me.role === 'admin' || this.me.gloveEnabled)); },
+    canCollector() { return !!(this.me && (this.me.role === 'admin' || this.me.collectorEnabled)); },
+    glRecordPreview() { return this.formatDcMinutes(this.gl.dlg.record_minutes); },
+    glEffectivePreview() { return this.formatDcMinutes(this.gl.dlg.effective_minutes); },
     canReplenishOrder() { return !!(this.me && (this.me.role === 'admin' || this.me.replenishOrderEnabled)); },
     /** 比价弹窗里实际显示的行（只看买贵了 + 关键词），服务端已把买贵的排在最前 */
     /** 补货单明细行编辑的金额预览（与服务端 lineOf 同口径：件数 × 规格 × 单价，四舍五入到分） */
@@ -7474,6 +7624,8 @@ const vm = new Vue({
       if (p === 'supplier' && !this.canSupplier) p = 'board';
       if (p === 'waybill' && !this.canWaybill) p = 'board';
       if (p === 'scene' && !this.canScene) p = 'board';
+      if (p === 'glove' && !this.canGlove) p = 'board';
+      if (p === 'collector' && !this.canCollector) p = 'board';
       if (p === 'replenishOrder' && !this.canReplenishOrder) p = 'board';
       // 员工账号兜底：上面各条回落到 'board'（1688发票）的规则对员工不适用，
       // 员工只允许导航里出现的页面（外加毛利页的「牵牛花配置」；退单提醒配置已对员工关闭）
@@ -7491,6 +7643,8 @@ const vm = new Vue({
       if (p === 'supplier') this.loadSuppliers();
       if (p === 'waybill') this.loadWaybills();
       if (p === 'scene') this.loadScenes();
+      if (p === 'glove') this.loadGloves();
+      if (p === 'collector') this.loadCollectors();
       if (p === 'replenishOrder') this.loadReplenishOrders();
       if (p === 'price1688') { this.loadPrice1688(); this.loadPriceRef(); }
       if (p === 'slowmove') { this.loadSlowMovers(); if (this.isAdmin) this.loadProducts(); }
@@ -8306,6 +8460,142 @@ const vm = new Vue({
       if (box && box.polling) { clearInterval(box.polling); box.polling = null; }
     },
     /** 生成/刷新手机扫码上传链接（顺带开 2 秒轮询，手机传完电脑上自动出现） */
+    // ══════ 数据采集 · 手套采集时长 / 采集人员（2026-12-31）══════
+    formatDcMinutes(v) {
+      if (v === '' || v === null || v === undefined) return '';
+      const n = Number(v);
+      if (!Number.isFinite(n) || n < 0) return '';
+      const m = Math.floor(n), h = Math.floor(m / 60), r = m % 60;
+      if (h > 0 && r > 0) return h + '小时' + r + '分钟';
+      if (h > 0) return h + '小时';
+      return r + '分钟';
+    },
+    async loadGloves() {
+      this.gl.loading = true;
+      try {
+        const d = await this.api('/api/glove/list?page=' + this.gl.page + '&size=' + this.gl.size
+          + '&keyword=' + encodeURIComponent(this.gl.keyword || ''));
+        if (d && d.ok) { this.gl.rows = d.rows || []; this.gl.total = Number(d.total) || 0; }
+        else this.$message.error((d && d.error) || '加载失败');
+        this.ensureCollectorPeople();
+      } catch (e) { this.$message.error('加载失败：' + (e.message || e)); }
+      finally { this.gl.loading = false; }
+    },
+    onGlovePage(p) { this.gl.page = p; this.loadGloves(); },
+    async ensureCollectorPeople() {
+      if (this.gl.people && this.gl.people.length) return;
+      if (!this.canCollector) return;
+      try {
+        const d = await this.api('/api/collector/list');
+        if (d && d.ok) this.gl.people = d.rows || [];
+      } catch (e) { /* 联动只是便利功能，失败不阻塞手套列表 */ }
+    },
+    queryCollector(qs, cb) {
+      const q = String(qs || '').trim().toLowerCase();
+      const list = (this.gl.people || []).filter((p) =>
+        !q || String(p.name || '').toLowerCase().indexOf(q) >= 0 || String(p.phone || '').indexOf(q) >= 0);
+      cb(list.map((p) => ({ value: p.name || '', phone: p.phone || '' })));
+    },
+    onPickCollector(item) {
+      this.gl.dlg.name = item.value || '';
+      if (item.phone) this.gl.dlg.phone = item.phone;
+    },
+    openGloveEdit(row) {
+      const d = this.gl.dlg;
+      Object.assign(d, {
+        visible: true, id: row ? row.id : null, saving: false,
+        name: row ? row.name || '' : '', phone: row ? row.phone || '' : '',
+        host: row ? row.host || '' : '', camera: row ? row.camera || '' : '',
+        old_glove: row ? row.old_glove || '' : '', new_glove: row ? row.new_glove || '' : '',
+        record_minutes: row && row.record_minutes != null ? row.record_minutes : '',
+        effective_minutes: row && row.effective_minutes != null ? row.effective_minutes : '',
+        remark: row ? row.remark || '' : '',
+      });
+      this.ensureCollectorPeople();
+    },
+    async saveGlove() {
+      const d = this.gl.dlg;
+      if (!String(d.name || '').trim()) { this.$message.warning('请填写姓名'); return; }
+      for (const k of ['record_minutes', 'effective_minutes']) {
+        const v = String(d[k] == null ? '' : d[k]).trim();
+        if (v && !/^\d+$/.test(v)) { this.$message.warning('时长请填写非负整数分钟'); return; }
+      }
+      d.saving = true;
+      try {
+        const out = await this.api(d.id ? '/api/glove/update' : '/api/glove/create', {
+          id: d.id, name: d.name, phone: d.phone, host: d.host, camera: d.camera,
+          old_glove: d.old_glove, new_glove: d.new_glove,
+          record_minutes: d.record_minutes, effective_minutes: d.effective_minutes, remark: d.remark,
+        });
+        if (out && out.ok) { this.$message.success('已保存'); d.visible = false; this.loadGloves(); }
+        else this.$message.error((out && out.error) || '保存失败');
+      } catch (e) { this.$message.error('保存失败：' + (e.message || e)); }
+      finally { d.saving = false; }
+    },
+    async deleteGloveRow(row) {
+      await this.$confirm('确定删除「' + (row.name || row.id) + '」这条采集时长记录？', '提示', { type: 'warning' });
+      const out = await this.api('/api/glove/delete', { id: row.id });
+      if (out && out.ok) { this.$message.success('已删除'); this.loadGloves(); }
+      else this.$message.error((out && out.error) || '删除失败');
+    },
+    async exportGlove() {
+      try {
+        const r = await fetch(this.withTenant('/api/glove/export'), { credentials: 'same-origin' });
+        if (!r.ok) { this.$message.error('导出失败（' + r.status + '）'); return; }
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(await r.blob());
+        a.download = '手套采集时长_' + new Date().toISOString().slice(0, 10) + '.xls';
+        document.body.appendChild(a); a.click(); document.body.removeChild(a);
+        setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+      } catch (e) { this.$message.error('导出失败：' + (e.message || e)); }
+    },
+    async loadCollectors() {
+      this.cp.loading = true;
+      try {
+        const d = await this.api('/api/collector/list'
+          + (this.cp.keyword ? '?keyword=' + encodeURIComponent(this.cp.keyword) : ''));
+        if (d && d.ok) { this.cp.rows = d.rows || []; this.cp.total = Number(d.total) || 0; }
+        else this.$message.error((d && d.error) || '加载失败');
+        if (!this.cp.keyword) this.gl.people = this.cp.rows || [];
+      } catch (e) { this.$message.error('加载失败：' + (e.message || e)); }
+      finally { this.cp.loading = false; }
+    },
+    openCollectorEdit(row) {
+      Object.assign(this.cp.dlg, {
+        visible: true, id: row ? row.id : null, saving: false,
+        name: row ? row.name || '' : '', phone: row ? row.phone || '' : '',
+      });
+    },
+    async saveCollector() {
+      const d = this.cp.dlg;
+      if (!String(d.name || '').trim()) { this.$message.warning('请填写姓名'); return; }
+      d.saving = true;
+      try {
+        const out = await this.api(d.id ? '/api/collector/update' : '/api/collector/create', {
+          id: d.id, name: d.name, phone: d.phone,
+        });
+        if (out && out.ok) { this.$message.success('已保存'); d.visible = false; this.loadCollectors(); }
+        else this.$message.error((out && out.error) || '保存失败');
+      } catch (e) { this.$message.error('保存失败：' + (e.message || e)); }
+      finally { d.saving = false; }
+    },
+    async deleteCollectorRow(row) {
+      await this.$confirm('确定删除采集人员「' + (row.name || row.id) + '」？', '提示', { type: 'warning' });
+      const out = await this.api('/api/collector/delete', { id: row.id });
+      if (out && out.ok) { this.$message.success('已删除'); this.loadCollectors(); }
+      else this.$message.error((out && out.error) || '删除失败');
+    },
+    async exportCollector() {
+      try {
+        const r = await fetch(this.withTenant('/api/collector/export'), { credentials: 'same-origin' });
+        if (!r.ok) { this.$message.error('导出失败（' + r.status + '）'); return; }
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(await r.blob());
+        a.download = '采集人员_' + new Date().toISOString().slice(0, 10) + '.xls';
+        document.body.appendChild(a); a.click(); document.body.removeChild(a);
+        setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+      } catch (e) { this.$message.error('导出失败：' + (e.message || e)); }
+    },
     // ══════ 数据采集 · 场景列表（2026-12-21）══════
     async loadScenes() {
       this.sc.loading = true;

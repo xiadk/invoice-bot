@@ -1899,6 +1899,57 @@ async function migrate(conn, dbName) {
     );
   }
 
+  // ── 数据采集 · 手套采集时长 / 采集人员（2026-12-31）──
+  //   两个独立菜单，各自开关 glove_enabled / collector_enabled（超管恒可见）。
+  //   时长按分钟入库（record_minutes / effective_minutes），展示时格式化成「X小时Y分钟」。
+  //   ⚠ 与 sql/schema.sql、sql/upgrade/2026-12-31-数据采集手套时长与采集人员.sql 同源。
+  if (!(await colExists('app_user', 'glove_enabled'))) {
+    await q("ALTER TABLE `app_user` ADD COLUMN `glove_enabled` TINYINT(1) NOT NULL DEFAULT 0 "
+      + "COMMENT '是否允许查看数据采集-手套采集时长（1=开启，超级管理员始终可见）'");
+  }
+  if (!(await colExists('app_user', 'collector_enabled'))) {
+    await q("ALTER TABLE `app_user` ADD COLUMN `collector_enabled` TINYINT(1) NOT NULL DEFAULT 0 "
+      + "COMMENT '是否允许查看数据采集-采集人员（1=开启，超级管理员始终可见）'");
+  }
+  if (!(await tableExists('glove_duration'))) {
+    await q(
+      'CREATE TABLE `glove_duration` (' +
+      '  `id`                BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,' +
+      "  `user_id`           INT           NOT NULL DEFAULT 1   COMMENT '数据归属用户（员工录入时记所属主体账号）'," +
+      "  `name`              VARCHAR(128)  NOT NULL DEFAULT ''  COMMENT '姓名'," +
+      "  `phone`             VARCHAR(64)   NOT NULL DEFAULT ''  COMMENT '手机号码'," +
+      "  `host`              VARCHAR(64)   NOT NULL DEFAULT ''  COMMENT '主机'," +
+      "  `camera`            VARCHAR(64)   NOT NULL DEFAULT ''  COMMENT '相机'," +
+      "  `old_glove`         VARCHAR(64)   NOT NULL DEFAULT ''  COMMENT '旧手套'," +
+      "  `new_glove`         VARCHAR(64)   NOT NULL DEFAULT ''  COMMENT '新手套'," +
+      "  `record_minutes`    INT UNSIGNED  DEFAULT NULL         COMMENT '录制总时长（分钟，展示为 X小时Y分钟）'," +
+      "  `effective_minutes` INT UNSIGNED  DEFAULT NULL         COMMENT '有效时长（分钟，展示为 X小时Y分钟）'," +
+      "  `remark`            VARCHAR(512)  NOT NULL DEFAULT ''  COMMENT '备注'," +
+      "  `created_by`        VARCHAR(64)   DEFAULT NULL         COMMENT '创建人登录账号'," +
+      '  `created_at`        DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,' +
+      '  `updated_at`        DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,' +
+      '  PRIMARY KEY (`id`),' +
+      '  KEY `idx_glove_user` (`user_id`, `id`)' +
+      ') ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci' +
+      "  COMMENT='数据采集-手套采集时长'"
+    );
+  }
+  if (!(await tableExists('collector_person'))) {
+    await q(
+      'CREATE TABLE `collector_person` (' +
+      '  `id`         BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,' +
+      "  `user_id`    INT           NOT NULL DEFAULT 1   COMMENT '数据归属用户（与 glove_duration 一致）'," +
+      "  `name`       VARCHAR(128)  NOT NULL DEFAULT ''  COMMENT '姓名'," +
+      "  `phone`      VARCHAR(64)   NOT NULL DEFAULT ''  COMMENT '手机号码'," +
+      "  `created_by` VARCHAR(64)   DEFAULT NULL         COMMENT '创建人登录账号'," +
+      '  `created_at` DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,' +
+      '  PRIMARY KEY (`id`),' +
+      '  KEY `idx_cp_user` (`user_id`, `id`)' +
+      ') ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci' +
+      "  COMMENT='数据采集-采集人员名单'"
+    );
+  }
+
   // ── 货单开票状态（v0.3.6）──
   //   列表页「图片」右边展示，点击可切换。历史数据一律默认 0（未开票）。
   if (await tableExists('waybill')) {
