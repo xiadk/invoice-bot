@@ -29,13 +29,16 @@
   .fld { display: block; margin-bottom: 14px; }
   .fld .lb { display: block; font-size: 13.5px; color: #4a5568; margin-bottom: 6px; }
   .fld .lb i { color: var(--err); font-style: normal; }
-  .fld input, .fld textarea {
+  .fld input, .fld textarea, .fld select {
     display: block; width: 100%; padding: 11px 12px; border: 1px solid var(--line);
     border-radius: 9px; font-size: 16px; color: var(--text); background: #fff; outline: none;
     -webkit-appearance: none; appearance: none;
   }
-  .fld input:focus, .fld textarea:focus { border-color: var(--pri); }
+  .fld input:focus, .fld textarea:focus, .fld select:focus { border-color: var(--pri); }
   .fld textarea { resize: vertical; min-height: 70px; line-height: 1.5; }
+  .hm-row { display: flex; align-items: center; gap: 8px; }
+  .hm-row select { flex: 1 1 0; min-width: 0; }
+  .hm-row .hm-unit { flex: 0 0 auto; font-size: 14px; color: #4a5568; }
   .hint { margin-top: 5px; font-size: 12.5px; color: var(--text2); }
   .hint b { color: var(--pri); font-weight: 600; }
   .avatar-row { display: flex; align-items: center; gap: 12px; }
@@ -128,11 +131,16 @@
           <span class="lb">新手套</span>
           <input id="newGlove" maxlength="32" placeholder="选填">
         </label>
-        <label class="fld">
+        <div class="fld">
           <span class="lb">录制总时长</span>
-          <input id="recordMinutes" type="number" inputmode="numeric" min="0" step="1" placeholder="填分钟数，如 166">
-          <div class="hint" id="minPreview">填分钟数，自动显示为「X小时Y分钟」</div>
-        </label>
+          <div class="hm-row">
+            <select id="recHour" aria-label="小时"></select>
+            <span class="hm-unit">小时</span>
+            <select id="recMin" aria-label="分钟"></select>
+            <span class="hm-unit">分钟</span>
+          </div>
+          <div class="hint" id="minPreview">选择小时和分钟（都不选表示未记录）</div>
+        </div>
         <label class="fld">
           <span class="lb">备注</span>
           <textarea id="remark" maxlength="300" rows="3" placeholder="选填"></textarea>
@@ -252,12 +260,23 @@
   });
   $('avatarDel').addEventListener('click', function () { avatarData = ''; renderAvatar(); });
 
-  $('recordMinutes').addEventListener('input', function () {
-    var v = String(this.value || '').trim();
-    $('minPreview').innerHTML = /^\d+$/.test(v)
-      ? '折算时长：<b>' + fmtMin(Number(v)) + '</b>'
-      : '填分钟数，自动显示为「X小时Y分钟」';
-  });
+  // 录制总时长：小时（0-23）/ 分钟（0-59）下拉选择，提交时折算为分钟
+  (function fillHm() {
+    var h = $('recHour'), m = $('recMin'), i, o;
+    for (i = 0; i <= 23; i++) { o = document.createElement('option'); o.value = String(i); o.textContent = String(i); h.appendChild(o); }
+    for (i = 0; i <= 59; i++) { o = document.createElement('option'); o.value = String(i); o.textContent = String(i); m.appendChild(o); }
+  })();
+  function recTotalMin() {
+    return (Number($('recHour').value) || 0) * 60 + (Number($('recMin').value) || 0);
+  }
+  function renderHm() {
+    var t = recTotalMin();
+    $('minPreview').innerHTML = t > 0
+      ? '折算时长：<b>' + fmtMin(t) + '</b>'
+      : '选择小时和分钟（都不选表示未记录）';
+  }
+  $('recHour').addEventListener('change', renderHm);
+  $('recMin').addEventListener('change', renderHm);
 
   async function onSubmit(e) {
     if (e) e.preventDefault();
@@ -277,13 +296,12 @@
       if (hs) payload.height = hs;
       payload.avatar = avatarData;
     } else {
-      var rm = String($('recordMinutes').value || '').trim();
-      if (rm && !/^\d+$/.test(rm)) { say('录制总时长请填写非负整数分钟（如 166）', ''); $('recordMinutes').focus(); return; }
+      var rm = recTotalMin();
       payload.host = String($('host').value || '').trim();
       payload.camera = String($('camera').value || '').trim();
       payload.old_glove = String($('oldGlove').value || '').trim();
       payload.new_glove = String($('newGlove').value || '').trim();
-      if (rm) payload.record_minutes = rm;
+      if (rm > 0) payload.record_minutes = rm;
       payload.remark = String($('remark').value || '').trim();
     }
     busy = true;
@@ -305,7 +323,7 @@
       $('form').reset();
       avatarData = '';
       renderAvatar();
-      $('minPreview').textContent = '填分钟数，自动显示为「X小时Y分钟」';
+      $('minPreview').textContent = '选择小时和分钟（都不选表示未记录）';
       say('提交成功！' + (d.name ? '（' + d.name + '）' : '') + ' 已记录，可继续填写下一位。', 'ok');
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch (err) {
