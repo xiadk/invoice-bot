@@ -355,6 +355,9 @@ async function ensureQnhSchema(q) {
       "  `order_time` DATETIME DEFAULT NULL COMMENT '下单时间'," +
       "  `invoice_amount` DECIMAL(14,2) DEFAULT NULL COMMENT '可开票金额'," +
       "  `invoice_status` TINYINT NOT NULL DEFAULT 0 COMMENT '开票状态 7待申请 0暂不可开票 1开票中 2已开票 6商家处理中'," +
+      // 人工标记「已开发票」（2027-01-02）：1=线下已开票，平台同步不覆盖状态（置 2）
+      "  `issued_manual` TINYINT(1) NOT NULL DEFAULT 0 COMMENT '人工标记已开发票（1=是，同步不覆盖 invoice_status）'," +
+      "  `issued_manual_at` DATETIME DEFAULT NULL COMMENT '人工标记已开发票时间'," +
       "  `invoice_time_str` VARCHAR(255) DEFAULT NULL COMMENT '开票进度说明（如「预计订单确认收货后10日之内开票」）'," +
       "  `reject_reason` VARCHAR(512) DEFAULT NULL COMMENT '驳回原因'," +
       "  `note` VARCHAR(255) DEFAULT NULL COMMENT '本地说明备注（订单超时没有申请入口/申请失败原因/无法开启聊天，线下处理）'," +
@@ -1234,6 +1237,9 @@ async function migrate(conn, dbName) {
       ['note', "VARCHAR(255) DEFAULT NULL COMMENT '本地说明备注（超期未申请/申请失败原因/聊天打不开原因）'"],
       // v0.3.39：店铺名落列（人工催收按商家聚合，见下方回填与 idx_pdo_collect）
       ['mall_name', "VARCHAR(128) DEFAULT NULL COMMENT '店铺名（下单时快照）'"],
+      // 2027-01-02：人工标记「已开发票」标记位（平台同步不覆盖 invoice_status）
+      ['issued_manual', "TINYINT(1) NOT NULL DEFAULT 0 COMMENT '人工标记已开发票（1=是，同步不覆盖 invoice_status）'"],
+      ['issued_manual_at', "DATETIME DEFAULT NULL COMMENT '人工标记已开发票时间'"],
     ]) {
       if (!(await colExists('pdd_order', col))) {
         await q(`ALTER TABLE \`pdd_order\` ADD COLUMN \`${col}\` ${decl}`);
