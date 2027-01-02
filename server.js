@@ -8343,6 +8343,22 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 200, await pdd.summary(pddUid));
       }
 
+      // 人工标记「已开发票」（2027-01-02）：把订单置为已开票(2) 且打上人工标记，
+      // 后续平台同步不覆盖；同时重建人工催收汇总（已开票的不再出现在催收列表）。
+      if (method === 'POST' && p === '/api/pdd/mark-issued') {
+        writeGuard();
+        const body = await readBody(req);
+        const out = await pdd.markIssued({ userId: pddUid, orderSns: body.orderSns });
+        if (!out.ok) return sendJson(res, 400, out);
+        if (out.affected > 0) {
+          await logOp(user, 'pdd.mark_issued', {
+            tenantId: pddUid, affected: out.affected, missed: (out.missed || []).length,
+            orderSns: (body.orderSns || []).slice(0, 50),
+          });
+        }
+        return sendJson(res, 200, out);
+      }
+
       // 「立即刷新数据」：服务器直连拼多多接口，不需要助手在线
       if (method === 'POST' && p === '/api/pdd/sync') {
         const out = await pdd.sync({ userId: pddUid, trigger: 'manual' });
@@ -9575,14 +9591,12 @@ const server = http.createServer(async (req, res) => {
       if (method === 'POST' && p === '/api/admin/users/status') {
         return sendJson(res, 200, await setUserStatus(await readBody(req), user));
       }
-      // 使用期限续期（v0.2.97）：从「原到期日」与「现在」里较晚的那个往后续 N 个月，
-      //   避免客户提前付款后被吃掉剩余天数；永久账号无需续期，原样返回。
+      // 使用期限续期：2027-01-02 起支持「选定截止日期」（expiresAt=YYYY-MM-DD → 当日 23:59:59）；
+      //   未传 expiresAt 时保留旧口径（从原到期日与现在较晚者 +N 个月），向后兼容。
       if (method === 'POST' && p === '/api/admin/users/extend') {
         const b = await readBody(req);
         const id = Number(b.id);
-        const months = Number(b.months) || 1;
         if (!id) return sendJson(res, 400, { error: '缺少用户ID' });
-        if (months < 1 || months > 120) return sendJson(res, 400, { error: '续期月数需在 1~120 之间' });
         const rows = await db.query('SELECT id, username, role, expires_at FROM app_user WHERE id = ?', [id]);
         if (!rows.length) return sendJson(res, 404, { error: '用户不存在' });
         if (rows[0].role === 'admin') {
@@ -9591,6 +9605,30 @@ const server = http.createServer(async (req, res) => {
         if (!rows[0].expires_at) {
           return sendJson(res, 200, { ok: true, id, permanent: true, message: '该账号为永久有效，无需续期' });
         }
+        const rawExp = String(b.expiresAt == null ? '' : b.expiresAt).trim();
+        if (rawExp) {
+          const exp = parseExpiry(rawExp);
+          if (!exp.ok) return sendJson(res, 400, { error: exp.error });
+          if (!exp.value) return sendJson(res, 400, { error: '请选择截止日期' });
+          const future = (await db.query('SELECT ? > NOW() AS ok', [exp.value]))[0];
+          if (!future || !Number(future.ok)) {
+            return sendJson(res, 400, { error: '截止日期必须晚于当前时间' });
+          }
+          await db.exec('UPDATE app_user SET expires_at = ? WHERE id = ?', [exp.value, id]);
+          const fresh = (await db.query(
+            `SELECT ${EXPIRY_COLS} FROM app_user u WHERE u.id = ?`, [id]
+          ))[0] || {};
+          await logOp(user, 'user.extend', {
+            username: rows[0].username, expiresAt: exp.value, expiresAtText: fresh.expires_at_text || null,
+          });
+          return sendJson(res, 200, {
+            ok: true, id,
+            expiresAt: fresh.expires_at_text || null,
+            daysLeft: fresh.days_left == null ? null : Number(fresh.days_left),
+          });
+        }
+        const months = Number(b.months) || 1;
+        if (months < 1 || months > 120) return sendJson(res, 400, { error: '续期月数需在 1~120 之间' });
         await db.exec(
           'UPDATE app_user SET expires_at = DATE_ADD(GREATEST(expires_at, NOW()), INTERVAL ? MONTH) WHERE id = ?',
           [months, id]

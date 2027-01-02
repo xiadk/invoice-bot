@@ -2928,6 +2928,26 @@
             <el-button size="small" type="primary" :loading="creatingUser" @click="createUser">创建用户</el-button>
           </span>
         </el-dialog>
+
+        <!-- 续期（2027-01-02）：点击「续期」弹出日期选择，选定截止日期后把有效期设为该日 23:59:59 -->
+        <el-dialog title="续期" :visible.sync="extendDlg.visible" width="420px" append-to-body>
+          <div v-if="extendDlg.username" style="font-size:13px;line-height:1.9">
+            账号：<b>{{ extendDlg.username }}</b><br>
+            当前有效期至：<b>{{ extendDlg.current || '—' }}</b>
+          </div>
+          <el-form label-width="92px" size="small" style="margin-top:14px">
+            <el-form-item label="截止日期" required>
+              <el-date-picker v-model="extendDlg.date" type="date" value-format="yyyy-MM-dd"
+                              placeholder="选择截止日期" style="width:100%"
+                              :picker-options="extendPickerOptions"></el-date-picker>
+            </el-form-item>
+          </el-form>
+          <div class="form-tip">选定日期当天 23:59:59 前有效；到期后该账号无法登录，已登录会话调用接口会被拒绝。</div>
+          <span slot="footer">
+            <el-button size="small" @click="extendDlg.visible = false">取消</el-button>
+            <el-button size="small" type="warning" :loading="extendDlg.saving" @click="saveExtend">确定续期</el-button>
+          </span>
+        </el-dialog>
       </div>
 
       <!-- ══════════ 员工管理（v0.2.104，仅主体账号可见） ══════════ -->
@@ -5142,15 +5162,18 @@
             <el-table-column label="抬头" width="180">
               <template slot-scope="p">{{ p.row.payerName || '—' }}</template>
             </el-table-column>
-            <el-table-column label="操作" width="170" fixed="right">
+            <el-table-column label="操作" width="230" fixed="right">
               <template slot-scope="p">
                 <el-button v-if="p.row.applyable" type="text" size="mini" :disabled="pd.applying"
                            @click="applyPddRows([p.row])">申请发票</el-button>
                 <el-button v-if="p.row.chatable" type="text" size="mini" :disabled="pd.applying"
                            style="color:#e6a23c" @click="sendPddMsgRows([p.row])"
                            title="发送话术里的抬头/税号/邮箱取本账号默认抬头">发送催收消息</el-button>
-                <!-- 2026-11-04 口径：催收只对「商家处理中」开放；暂不可开票/未同步开票不显示任何催收入口 -->
-                <span v-if="!p.row.applyable && !p.row.chatable" class="loginid">—</span>
+                <!-- 人工标记已开发票（2027-01-02）：商家线下开票时使用，状态置已开票且后续同步不覆盖 -->
+                <el-button v-if="p.row.invoiceStatus !== 2" type="text" size="mini"
+                           style="color:#67c23a" @click="markPddIssued([p.row])"
+                           title="商家线下开了发票时使用，点击后本单状态改为已开票">已开发票</el-button>
+                <span v-if="!p.row.applyable && !p.row.chatable && p.row.invoiceStatus === 2" class="loginid">—</span>
               </template>
             </el-table-column>
           </el-table>
@@ -5238,7 +5261,7 @@
         </el-card>
 
         <!-- 明细弹窗（v0.3.42）：点「详情」才请求该商家的订单，列表本身不带明细 -->
-        <pdd-collect-orders ref="pdColOrders" @qr="openPddCollectQr"></pdd-collect-orders>
+        <pdd-collect-orders ref="pdColOrders" @qr="openPddCollectQr" @changed="loadPddCollect(true)"></pdd-collect-orders>
         <!-- 二维码 + 可编辑催收文字：电脑上直接改/复制，也可以手机扫码在手机上改 -->
         <!-- 弹窗拆成子组件（pdd-collect-dlg）：开关它不再触发根实例全树 diff（v0.3.40） -->
         <pdd-collect-dlg ref="pdColDlg"></pdd-collect-dlg>
@@ -5992,6 +6015,13 @@ Vue.component('pdd-collect-orders', {
           <el-table-column label="商品" min-width="200">
             <template slot-scope="o">{{ o.row.goodsName || '—' }}</template>
           </el-table-column>
+          <el-table-column label="操作" width="90" fixed="right">
+            <template slot-scope="o">
+              <el-button v-if="o.row.invoiceStatus !== 2" type="text" size="mini" style="color:#67c23a"
+                         :loading="markingSn === o.row.orderSn" @click="markIssued(o.row)">已开发票</el-button>
+              <span v-else class="loginid">已开票</span>
+            </template>
+          </el-table-column>
         </el-table>
       </div>
       <div slot="footer" style="display:flex;align-items:center;gap:8px">
@@ -6005,6 +6035,7 @@ Vue.component('pdd-collect-orders', {
     return {
       visible: false, loading: false, row: null,
       mallName: '', orderCount: 0, amount: 0, missingAmount: 0, orders: [],
+      markingSn: '',
     };
   },
   methods: {
@@ -6040,6 +6071,46 @@ Vue.component('pdd-collect-orders', {
     toQr() {
       this.visible = false;
       this.$emit('qr', this.row);
+    },
+    /** 人工标记「已开发票」（2027-01-02）：逐单标记，成功后从明细里移除并刷新列表 */
+    async markIssued(o) {
+      if (!o || !o.orderSn || this.markingSn) return;
+      try {
+        await this.$confirm(
+          `确认把订单 ${o.orderSn} 标记为已开票？（商家线下开票时使用）`,
+          '已开发票', { type: 'warning', confirmButtonText: '标记已开票', cancelButtonText: '取消' }
+        );
+      } catch (e) { return; }
+      this.markingSn = o.orderSn;
+      try {
+        const d = await this.$root.pddApi('/api/pdd/mark-issued', {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ orderSns: [o.orderSn] }),
+        });
+        if (!d || d.error || !d.ok) {
+          this.$message.error((d && (d.message || d.error)) || '标记失败');
+          return;
+        }
+        this.$message.success('已标记为已开票');
+        // 明细缓存失效 → 重新取该商家当前待催收明细（被标记的单已移出）
+        if (this.row) { this.row._detail = null; this.row._detailP = null; }
+        const fresh = await this.$root.fetchCollectDetail(this.row);
+        if (!fresh || !fresh.ok) {
+          this.visible = false;
+          this.$message.info('该商家已没有需要人工催收的订单');
+          this.$emit('changed');
+          return;
+        }
+        this.orderCount = fresh.orderCount || 0;
+        this.amount = fresh.amount || 0;
+        this.missingAmount = fresh.missingAmount || 0;
+        this.orders = fresh.orders || [];
+        this.$emit('changed');
+      } catch (e) {
+        this.$message.error('标记失败：' + ((e && e.message) || e));
+      } finally {
+        this.markingSn = '';
+      }
     },
     /** 与催收弹窗同一套复制实现：优先 Clipboard，内网 http 退回 execCommand */
     copyPlain(text, okMsg) {
@@ -6514,6 +6585,8 @@ const vm = new Vue({
       uploading: false, uploadProgress: 0, uploadMsg: '',
       creatingUser: false, createOk: false,
       userEdit: { visible: false, id: null, title: '', username: '', company: '', taxNo: '', email: '', note: '', brandId: 1, hint: '', lockCompany: false, saving: false, expiryMode: 'permanent', expiresAt: '' },
+      // 续期弹窗（2027-01-02）：选截止日期，设为当日 23:59:59
+      extendDlg: { visible: false, id: null, username: '', current: '', date: '', saving: false },
       // 菜单权限弹窗（退单列表 / 实时毛利监控）
       menuPermit: { visible: false, id: null, username: '', scope: 'admin', refund: false, profit: false, product: false, market: false, billing: false, replenish: false, price: false, after: false, supplier: false, waybill: false, replenishOrder: false, staff: false, saving: false,
                     origin: { refund: false, profit: false, product: false, market: false, billing: false, replenish: false, price: false, after: false, supplier: false, waybill: false, replenishOrder: false, staff: false } },
@@ -6804,6 +6877,12 @@ const vm = new Vue({
     canWaybill() { return !!(this.me && (this.me.role === 'admin' || this.me.waybillEnabled)); },
     // 数据采集-场景列表（2026-12-21，独立菜单开关，超管恒可见）
     canScene() { return !!(this.me && (this.me.role === 'admin' || this.me.sceneEnabled)); },
+    // 续期日期选择：不允许选今天之前（今天可选）
+    extendPickerOptions() {
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+      return { disabledDate: (t) => t && t.getTime() < today.getTime() };
+    },
     canGlove() { return !!(this.me && (this.me.role === 'admin' || this.me.gloveEnabled)); },
     canCollector() { return !!(this.me && (this.me.role === 'admin' || this.me.collectorEnabled)); },
     glRecordPreview() { return this.formatDcMinutes(this.gl.dlg.record_minutes); },
@@ -10202,6 +10281,42 @@ const vm = new Vue({
       }
     },
 
+    // ── 拼多多「已开发票」（2027-01-02）：人工标记线下已开票，状态置已开票且同步不覆盖 ──
+    async markPddIssued(rows) {
+      const list = (rows || []).filter((r) => r && r.orderSn);
+      if (!list.length) return false;
+      if (this.qnhNeedPick) { this.$message.warning('请先选择要以哪个账号的身份操作'); return false; }
+      const sns = list.map((r) => r.orderSn);
+      const tip = sns.length === 1
+        ? `确认把订单 ${sns[0]} 标记为已开票？（商家线下开票时使用）`
+        : `确认把这 ${sns.length} 笔订单标记为已开票？（商家线下开票时使用）`;
+      try {
+        await this.$confirm(tip, '已开发票', {
+          type: 'warning', confirmButtonText: '标记已开票', cancelButtonText: '取消',
+        });
+      } catch (e) { return false; }
+      try {
+        const d = await this.pddApi('/api/pdd/mark-issued', {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ orderSns: sns }),
+        });
+        if (!d || d.error || !d.ok) {
+          this.$message.error((d && (d.message || d.error)) || '标记失败');
+          return false;
+        }
+        if (Array.isArray(d.missed) && d.missed.length) {
+          this.$message.warning('有 ' + d.missed.length + ' 笔订单不存在或不属于该账号，已跳过');
+        }
+        this.$message.success('已标记为已开票');
+        // 列表与汇总卡一起刷新（状态分布、已开票金额随之变化）
+        await Promise.all([this.loadPddOrders(), this.loadPddStatus()]);
+        return true;
+      } catch (e) {
+        this.$message.error('标记失败：' + (e.message || e));
+        return false;
+      }
+    },
+
     /** 在页面内展开任务进度卡片（申请发票 / 催商家开票共用），并滚动到可见位置 */
     async openPddTaskCard(kind, taskId, total) {
       this.pd.applyDialog = {
@@ -11554,17 +11669,32 @@ const vm = new Vue({
       const p = (x) => String(x).padStart(2, '0');
       return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
     },
-    /** 续期（v0.2.97）：在当前到期日（已过期则从今天）基础上 +N 个月 */
-    async extendUser(u) {
-      try {
-        await this.$confirm(`给「${u.username}」续期 1 个月？\n当前有效期至：${u.expiresAt || '—'}`, '续期', { type: 'warning' });
-      } catch (e) { return; }
-      const d = await this.api('/api/admin/users/extend', {
-        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: u.id, months: 1 }),
+    /** 续期（2027-01-02）：弹出日期选择，选定截止日期（当日 23:59:59）后更新有效期 */
+    extendUser(u) {
+      const cur = String(u.expiresAt || '').slice(0, 10);
+      Object.assign(this.extendDlg, {
+        visible: true, id: u.id, username: u.username, current: u.expiresAt || '',
+        date: cur || '', saving: false,
       });
-      if (d.error) { this.$message.error('续期失败: ' + d.error); return; }
-      this.$message.success(d.message || ('已续期至 ' + (d.expiresAt || '')));
-      await this.loadUsers();
+    },
+    async saveExtend() {
+      const d = this.extendDlg;
+      if (!d.date) { this.$message.warning('请选择截止日期'); return; }
+      d.saving = true;
+      try {
+        const out = await this.api('/api/admin/users/extend', {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ id: d.id, expiresAt: d.date }),
+        });
+        if (!out || out.error) { this.$message.error('续期失败: ' + ((out && out.error) || '未知错误')); return; }
+        this.$message.success(out.message || ('已续期至 ' + (out.expiresAt || d.date)));
+        d.visible = false;
+        await this.loadUsers();
+      } catch (e) {
+        this.$message.error('续期失败: ' + (e.message || e));
+      } finally {
+        d.saving = false;
+      }
     },
     openUserCreate() {
       this.newUser = { username: '', company: '', password: '', role: 'user', taxNo: '', email: '', note: '', brandId: (this.brands[0] && this.brands[0].id) || 1, expiryMode: '1m', expiresAt: '' };
